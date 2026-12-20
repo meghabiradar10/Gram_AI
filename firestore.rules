@@ -15,6 +15,27 @@ rules_version = '2';
 //   - role: string (required, 'farmer' or 'provider' on create, immutable)
 //   - createdAt: timestamp (required, must equal request.time on create, immutable)
 //
+// Collection: equipments
+// Document ID: {equipmentId} (Auto-generated ID)
+// Fields:
+//   - name: string (required, 1..100 chars)
+//   - category: string (optional, <= 50 chars)
+//   - hp: string (optional, <= 50 chars)
+//   - pricePerHour: number (required, > 0 && <= 100000)
+//   - priceUnit: string (optional, <= 50 chars)
+//   - ownerId: string (required, must equal request.auth.uid on create, immutable)
+//   - ownerName: string (optional, <= 100 chars)
+//   - ownerPhone: string (optional, <= 20 chars)
+//   - availability: bool (required)
+//   - status: string (required, 'Ready' or 'Maintenance')
+//   - location: string (optional, <= 200 chars)
+//   - coordinates: map (optional, keys limited to ['lat', 'lng'] with numeric values)
+//   - rating: number (optional, 0..5)
+//   - reviewsCount: number (optional, >= 0)
+//   - description: string (required, <= 500 chars)
+//   - img: string (optional, <= 2000 chars)
+//   - createdAt: timestamp (required, must equal request.time on create, immutable)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -54,6 +75,49 @@ service cloud.firestore {
              data.createdAt == request.time;
     }
 
+    // Check if the authenticated caller has an existing user profile with role 'provider'
+    function isProvider() {
+      return request.auth != null &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'provider';
+    }
+
+    // Validate equipment document schema and field bounds on create and update
+    function isValidEquipment(data) {
+      return data.keys().hasOnly([
+               'name', 'category', 'hp', 'pricePerHour', 'priceUnit',
+               'ownerId', 'ownerName', 'ownerPhone', 'availability', 'status',
+               'location', 'coordinates', 'rating', 'reviewsCount',
+               'description', 'img', 'createdAt'
+             ]) &&
+             data.name is string &&
+             data.name.size() > 0 &&
+             data.name.size() <= 100 &&
+             data.description is string &&
+             data.description.size() <= 500 &&
+             (data.pricePerHour is int || data.pricePerHour is float) &&
+             data.pricePerHour > 0 &&
+             data.pricePerHour <= 100000 &&
+             data.availability is bool &&
+             data.status is string &&
+             data.status in ['Ready', 'Maintenance'] &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 50)) &&
+             (!('hp' in data) || (data.hp is string && data.hp.size() <= 50)) &&
+             (!('priceUnit' in data) || (data.priceUnit is string && data.priceUnit.size() <= 50)) &&
+             (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 100)) &&
+             (!('ownerPhone' in data) || (data.ownerPhone is string && data.ownerPhone.size() <= 20)) &&
+             (!('location' in data) || (data.location is string && data.location.size() <= 200)) &&
+             (!('img' in data) || (data.img is string && data.img.size() <= 2000)) &&
+             (!('coordinates' in data) || (
+               data.coordinates is map &&
+               data.coordinates.keys().hasOnly(['lat', 'lng']) &&
+               (!('lat' in data.coordinates) || data.coordinates.lat is number) &&
+               (!('lng' in data.coordinates) || data.coordinates.lng is number)
+             )) &&
+             (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
+             (!('reviewsCount' in data) || (data.reviewsCount is number && data.reviewsCount >= 0));
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -74,6 +138,28 @@ service cloud.firestore {
 
       // Prevent client-side deletion of user profile documents
       allow delete: if false;
+    }
+
+    match /equipments/{equipmentId} {
+      // Any signed-in user (farmers and providers) can read equipment listings
+      allow read: if request.auth != null;
+
+      // Only verified provider accounts can create listings owned by themselves with server timestamp
+      allow create: if isProvider() &&
+                       request.resource.data.ownerId == request.auth.uid &&
+                       request.resource.data.createdAt == request.time &&
+                       isValidEquipment(request.resource.data);
+
+      // Only the equipment owner can update, keeping ownerId and createdAt immutable and schema valid
+      allow update: if request.auth != null &&
+                       resource.data.ownerId == request.auth.uid &&
+                       request.resource.data.ownerId == resource.data.ownerId &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       isValidEquipment(request.resource.data);
+
+      // Only the equipment owner can delete their listing
+      allow delete: if request.auth != null &&
+                       resource.data.ownerId == request.auth.uid;
     }
 
     // Default deny catch-all for all other collections and subcollections
