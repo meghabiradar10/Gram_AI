@@ -27,6 +27,7 @@ const Login = () => {
         setRole(r);
         setIsVerifying(true);
         try {
+            // TODO(next prompt): replace demo fast login with Firebase email/password login
             await login(r, defaultPhone || '9876543210', defaultName || (r === 'admin' ? 'System Admin' : 'Rajesh Farmer'), customId);
             toast.success(`Logged in as ${defaultName || r}!`);
             navigate('/');
@@ -47,6 +48,7 @@ const Login = () => {
 
         setIsVerifying(true);
         try {
+            // TODO(next prompt): replace demo OTP login with Firebase email/password login
             await login(role, phone, name);
             toast.success('Login Successful!');
             navigate('/');
@@ -89,6 +91,7 @@ const Login = () => {
 
         setIsVerifying(true);
         try {
+            // TODO(next prompt): replace demo auto-OTP login with Firebase email/password login
             await login(role, phone, name || 'User');
             toast.success('Login Successful! 🎉');
             setTimeout(() => navigate('/'), 500);
