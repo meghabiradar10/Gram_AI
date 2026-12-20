@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     Tractor, MapPin, Star, CheckCircle2, X, Navigation,
@@ -10,13 +10,17 @@ import {
 import { useLanguage } from '../context/LanguageContext';
 import { useWallet } from '../context/WalletContext';
 import { useAuth } from '../context/AuthContext';
-import { 
-    createBooking, 
-    addWalletCredit, 
-    getAllBookings, 
-    updateBookingStatus, 
-    updateBooking 
+import {
+    createBooking,
+    addWalletCredit,
+    getAllBookings,
+    updateBookingStatus,
+    updateBooking
 } from '../data/platformStore';
+import {
+    subscribeAvailableEquipments,
+    mapEquipmentCategoryToGroup
+} from '../services/equipmentService';
 import GpsMap from '../components/common/GpsMap';
 import LocationSearch from '../components/common/LocationSearch';
 import { toast } from 'react-toastify';
@@ -31,109 +35,10 @@ const DRIVER = {
     id: 'MH-12-RJ-0471', avatar: 'RP'
 };
 
-const ALL_MACHINES = [
-    { 
-        id: 'rotavator', 
-        name: { en: 'Rotavator (7ft)', mr: 'रोटाव्हेटर' }, 
-        price: 800, 
-        eta: { en: '10 min', mr: '१० मिनिटे' }, 
-        hp: '45HP', 
-        rating: 4.7, 
-        reviews: 128, 
-        badge: { en: 'Most Booked', mr: 'सर्वाधिक बुकिंग' }, 
-        bc: 'green', 
-        desc: { en: 'Best for Paddy field preparation', mr: 'भात शेतीसाठी सर्वोत्तम' },
-        providerId: 'provider_1',
-        providerName: 'Raju Patil Farm Services',
-        providerPhone: '9876543211'
-    },
-    { 
-        id: 'cultivator', 
-        name: { en: 'Cultivator (9 Tyres)', mr: 'कल्टिव्हेटर' }, 
-        price: 600, 
-        eta: { en: '15 min', mr: '१५ मिनिटे' }, 
-        hp: '35HP', 
-        rating: 4.5, 
-        reviews: 92, 
-        badge: { en: 'Budget Pick', mr: 'स्वस्त' }, 
-        bc: 'blue', 
-        desc: { en: 'Ideal for soil loosening', mr: 'माती मोकळी करण्यासाठी' },
-        providerId: 'provider_1',
-        providerName: 'Raju Patil Farm Services',
-        providerPhone: '9876543211'
-    },
-    { 
-        id: 'plough', 
-        name: { en: 'MB Plough', mr: 'नांगर' }, 
-        price: 900, 
-        eta: { en: '20 min', mr: '२० मिनिटे' }, 
-        hp: '50HP', 
-        rating: 4.6, 
-        reviews: 110, 
-        badge: { en: 'Heavy Duty', mr: 'अवजड काम' }, 
-        bc: 'orange', 
-        desc: { en: 'Deep tilling for tough fields', mr: 'कडक जमिनीसाठी खोल नांगरणी' },
-        providerId: 'provider_2',
-        providerName: 'Sanjay Deshmukh Rentals',
-        providerPhone: '9811223344'
-    },
-    { 
-        id: 'leveller', 
-        name: { en: 'Laser Leveller', mr: 'लेझर लेव्हलर' }, 
-        price: 1200, 
-        eta: { en: '1 day', mr: '१ दिवस' }, 
-        hp: '55HP', 
-        rating: 4.8, 
-        reviews: 76, 
-        badge: { en: 'Premium', mr: 'प्रीमियम' }, 
-        bc: 'purple', 
-        desc: { en: 'Precision field levelling', mr: 'जमीन समतल करण्यासाठी' },
-        providerId: 'provider_1',
-        providerName: 'Raju Patil Farm Services',
-        providerPhone: '9876543211'
-    }
-];
-
 const CATEGORIES = [
-    { id: 'prep', label: { en: 'Land Prep', mr: 'जमीन तयारी' }, Icon: Tractor, color: 'green', machines: ALL_MACHINES },
-    {
-        id: 'sowing', label: { en: 'Sowing', mr: 'पेरणी' }, Icon: Sprout, color: 'emerald', machines: [
-            { 
-                id: 'seed_drill', 
-                name: { en: 'Auto Seed Drill', mr: 'स्वयंचलित बी पेरणे' }, 
-                price: 1000, 
-                eta: { en: '30 min', mr: '३० मिनिटे' }, 
-                hp: '40HP', 
-                rating: 4.6, 
-                reviews: 85, 
-                badge: { en: 'Precision', mr: 'अचूक' }, 
-                bc: 'green', 
-                desc: { en: 'Uniform seed placement', mr: 'समान बियाणे लागवड' },
-                providerId: 'provider_1',
-                providerName: 'Raju Patil Farm Services',
-                providerPhone: '9876543211'
-            }
-        ]
-    },
-    {
-        id: 'harvest', label: { en: 'Harvest', mr: 'कापणी' }, Icon: Scissors, color: 'amber', machines: [
-            { 
-                id: 'combine', 
-                name: { en: 'Combine Harvester', mr: 'कम्बाइन हार्वेस्टर' }, 
-                price: 1800, 
-                eta: { en: '45 min', mr: '४५ मिनिटे' }, 
-                hp: '75HP', 
-                rating: 4.9, 
-                reviews: 145, 
-                badge: { en: '#1 Choice', mr: 'नंबर १' }, 
-                bc: 'orange', 
-                desc: { en: 'Wheat & Paddy harvesting', mr: 'गहू आणि भात कापणी' },
-                providerId: 'provider_2',
-                providerName: 'Sanjay Deshmukh Rentals',
-                providerPhone: '9811223344'
-            }
-        ]
-    }
+    { id: 'prep', label: { en: 'Land Prep', mr: 'जमीन तयारी' }, Icon: Tractor, color: 'green' },
+    { id: 'sowing', label: { en: 'Sowing', mr: 'पेरणी' }, Icon: Sprout, color: 'emerald' },
+    { id: 'harvest', label: { en: 'Harvest', mr: 'कापणी' }, Icon: Scissors, color: 'amber' }
 ];
 
 const t_ui = {
@@ -267,6 +172,46 @@ const TractorBooking = () => {
     const { user } = useAuth();
     const [activeBookingId, setActiveBookingId] = useState(null);
     const [bookingStatus, setBookingStatus] = useState('PENDING');
+    const [availableMachines, setAvailableMachines] = useState([]);
+    const [machinesLoading, setMachinesLoading] = useState(true);
+
+    useEffect(() => {
+        const unsubscribe = subscribeAvailableEquipments(
+            (items) => {
+                const mapped = items.map((doc) => ({
+                    id: doc.id,
+                    name: doc.name,
+                    category: doc.category,
+                    bookingGroup: mapEquipmentCategoryToGroup(doc.category),
+                    price: Number(doc.pricePerHour || 0),
+                    eta: { en: '20 min', mr: '२० मिनिटे' },
+                    hp: doc.hp || '45 HP',
+                    rating: doc.rating ?? 4.8,
+                    reviews: doc.reviewsCount ?? 0,
+                    badge: { en: doc.category || 'Equipment', mr: doc.category || 'साधन' },
+                    bc: 'green',
+                    desc: doc.description || doc.location || '',
+                    img: doc.img || '',
+                    location: doc.location || '',
+                    providerId: doc.ownerId,
+                    providerName: doc.ownerName || 'Provider',
+                    providerPhone: doc.ownerPhone || ''
+                }));
+                setAvailableMachines(mapped);
+                setMachinesLoading(false);
+            },
+            (err) => {
+                toast.error(err?.message || 'Failed to load available machinery');
+                setMachinesLoading(false);
+            }
+        );
+        return unsubscribe;
+    }, []);
+
+    const categoryMachines = useMemo(() => {
+        if (!selectedCat) return [];
+        return availableMachines.filter((m) => m.bookingGroup === selectedCat.id);
+    }, [availableMachines, selectedCat]);
 
     const handleDownloadReceipt = async () => {
         const { jsPDF } = await import('jspdf');
@@ -305,7 +250,7 @@ const TractorBooking = () => {
         doc.text('SERVICE SPECIFICATIONS', 20, 90);
         doc.setFont('helvetica', 'normal');
         doc.text(`Equipment: ${(selectedMachine?.name && getVal(selectedMachine.name)) || 'Mahindra Arjun 605 DI'}`, 25, 100);
-        doc.text(`Provider: ${selectedMachine?.providerName || 'Raju Patil Farm Services'}`, 25, 107);
+        doc.text(`Provider: ${selectedMachine?.providerName || 'Provider'}`, 25, 107);
         doc.text(`Location: Area of ${village || 'Kothrud'}`, 25, 114);
         doc.text(`Status: Service Successfully Completed`, 25, 121);
 
@@ -356,8 +301,8 @@ const TractorBooking = () => {
 
     const handleFinishWork = () => {
         const bId = activeBookingId || `TRC-${Math.floor(Math.random() * 90000) + 10000}`;
-        const machineTitle = (selectedMachine?.name && getVal(selectedMachine.name)) || 'Mahindra 575 DI';
-        const targetProviderId = selectedMachine?.providerId || 'provider_1';
+        const machineTitle = (selectedMachine?.name && getVal(selectedMachine.name)) || 'Tractor';
+        const targetProviderId = selectedMachine?.providerId;
 
         // 1. Debit Farmer Wallet
         spendFunds(finalTotal, `Tractor Service: ${village || 'Kothrud'} (${machineTitle})`, {
@@ -375,17 +320,23 @@ const TractorBooking = () => {
         updateBookingStatus(bId, 'COMPLETED');
 
         // 3. Credit target provider's Wallet
-        addWalletCredit(targetProviderId, finalTotal, `Rental Payment: ${machineTitle} (Farmer: ${user?.name || 'Rajesh Farmer'})`, {
-            bookingId: bId,
-            equipmentId: selectedMachine?.id || 'eq_p1_1',
-            farmerId: user?.id || 'farmer_1',
-            category: 'Equipment Rental'
-        });
+        if (targetProviderId) {
+            addWalletCredit(targetProviderId, finalTotal, `Rental Payment: ${machineTitle} (Farmer: ${user?.name || 'Farmer'})`, {
+                bookingId: bId,
+                equipmentId: selectedMachine?.id || 'eq_p1_1',
+                farmerId: user?.id,
+                category: 'Equipment Rental'
+            });
+        }
 
         setStage('completed');
     };
 
-    const getVal = (v) => v[lang] || v['en'] || v;
+    const getVal = (v) => {
+        if (v === null || v === undefined) return '';
+        if (typeof v === 'string' || typeof v === 'number') return String(v);
+        return v[lang] || v.en || '';
+    };
 
     const handleLocationSelect = (item) => {
         setVillage(item.name.split(',')[0]);
@@ -502,16 +453,16 @@ const TractorBooking = () => {
         setActiveBookingId(bId);
         setBookingStatus('PENDING');
 
-        const pId = machine.providerId || 'provider_1';
-        const pName = machine.providerName || 'Raju Patil Farm Services';
+        const pId = machine.providerId;
+        const pName = machine.providerName || 'Provider';
         const machineTitle = (machine?.name && getVal(machine.name)) || 'Tractor';
         const catLabel = selectedCat ? getVal(selectedCat.label) : 'Land Prep';
 
         createBooking({
             id: bId,
-            farmerId: user?.id || 'farmer_1',
-            farmerName: user?.name || 'Rajesh Farmer',
-            farmerPhone: user?.phone || '9876543210',
+            farmerId: user?.id,
+            farmerName: user?.name || 'Farmer',
+            farmerPhone: user?.phone || '',
             providerId: pId,
             providerName: pName,
             equipmentId: machine.id,
@@ -678,36 +629,70 @@ const TractorBooking = () => {
                             </div>
                         </div>
                         <div className="space-y-2.5 max-h-[60vh] overflow-y-auto pb-4">
-                            {selectedCat.machines.map(m => (
-                                <button key={m.id} onClick={() => handleBook(m)} className="w-full flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-green-500 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all text-left group">
-                                    <div className="w-12 h-12 bg-slate-100 dark:bg-slate-700 rounded-xl flex items-center justify-center text-2xl shrink-0 group-hover:scale-105 transition-transform">🚜</div>
-                                    <div className="flex-1 min-w-0">
-                                        <div className="flex items-center gap-2 mb-0.5 overflow-hidden">
-                                            <h4 className="font-black text-xs truncate text-slate-900 dark:text-white">{getVal(m.name)}</h4>
-                                            <Badge text={getVal(m.badge)} bc={m.bc} />
+                            {machinesLoading ? (
+                                <div className="flex flex-col items-center justify-center py-10 text-center">
+                                    <Loader2 className="w-6 h-6 animate-spin text-green-600 mb-2" />
+                                    <p className="text-xs font-bold text-slate-500">Loading available machinery...</p>
+                                </div>
+                            ) : categoryMachines.length === 0 ? (
+                                <div className="flex flex-col items-center justify-center py-10 px-4 text-center bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-100 dark:border-slate-800">
+                                    <Tractor className="w-8 h-8 text-slate-400 mb-2" />
+                                    <p className="text-xs font-black text-slate-700 dark:text-slate-200 mb-1">
+                                        {availableMachines.length === 0
+                                            ? 'No machinery listed yet'
+                                            : 'No machinery available in this category'}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500 mb-4 max-w-xs">
+                                        {availableMachines.length === 0
+                                            ? 'Nearby providers have not listed any available machines yet. Please check back soon.'
+                                            : 'Try another category or check back later when providers mark machines available.'}
+                                    </p>
+                                    <button
+                                        type="button"
+                                        onClick={() => setStage('category')}
+                                        className="px-4 py-2 bg-green-500 text-white rounded-xl font-bold text-xs"
+                                    >
+                                        Choose Another Category
+                                    </button>
+                                </div>
+                            ) : (
+                                categoryMachines.map(m => (
+                                    <button key={m.id} onClick={() => handleBook(m)} className="w-full flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-green-500 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all text-left group">
+                                        <div className="w-12 h-12 bg-slate-100 dark:bg-slate-700 rounded-xl flex items-center justify-center text-2xl shrink-0 overflow-hidden group-hover:scale-105 transition-transform">
+                                            {m.img ? (
+                                                <img src={m.img} alt={getVal(m.name)} className="w-full h-full object-cover" />
+                                            ) : (
+                                                '🚜'
+                                            )}
                                         </div>
-                                        <p className="text-[10px] text-slate-500 truncate">{getVal(m.desc)}</p>
-                                        <div className="flex items-center gap-1.5 mt-1">
-                                            <span className="text-[10px] font-bold text-primary-600 bg-primary-50 dark:bg-primary-950/40 px-2 py-0.5 rounded-md truncate max-w-[170px]">
-                                                👤 {m.providerName}
-                                            </span>
-                                            <span className="text-[9px] font-bold text-slate-400">• {m.hp}</span>
-                                        </div>
-                                        <div className="flex items-center justify-between mt-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
-                                            <div className="flex items-center gap-2">
-                                                <StarRow rating={m.rating} size={2.5} />
-                                                <span className="text-[9px] font-bold text-slate-400">{getVal(m.eta)}</span>
+                                        <div className="flex-1 min-w-0">
+                                            <div className="flex items-center gap-2 mb-0.5 overflow-hidden">
+                                                <h4 className="font-black text-xs truncate text-slate-900 dark:text-white">{getVal(m.name)}</h4>
+                                                <Badge text={getVal(m.badge)} bc={m.bc} />
                                             </div>
-                                            <div className="text-right">
-                                                <p className="font-black text-sm text-green-600">
-                                                    ₹{isGroup ? Math.round(m.price * 0.8) : m.price}
-                                                    <span className="text-[8px] text-slate-400">/hr</span>
-                                                </p>
+                                            <p className="text-[10px] text-slate-500 truncate">{getVal(m.desc)}</p>
+                                            <div className="flex items-center gap-1.5 mt-1">
+                                                <span className="text-[10px] font-bold text-primary-600 bg-primary-50 dark:bg-primary-950/40 px-2 py-0.5 rounded-md truncate max-w-[170px]">
+                                                    👤 {m.providerName}
+                                                </span>
+                                                <span className="text-[9px] font-bold text-slate-400">• {m.hp}</span>
+                                            </div>
+                                            <div className="flex items-center justify-between mt-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                                                <div className="flex items-center gap-2">
+                                                    <StarRow rating={m.rating} size={2.5} />
+                                                    <span className="text-[9px] font-bold text-slate-400">{getVal(m.eta)}</span>
+                                                </div>
+                                                <div className="text-right">
+                                                    <p className="font-black text-sm text-green-600">
+                                                        ₹{isGroup ? Math.round(m.price * 0.8) : m.price}
+                                                        <span className="text-[8px] text-slate-400">/hr</span>
+                                                    </p>
+                                                </div>
                                             </div>
                                         </div>
-                                    </div>
-                                </button>
-                            ))}
+                                    </button>
+                                ))
+                            )}
                         </div>
                     </SlidePanel>
                 )}
@@ -810,7 +795,7 @@ const TractorBooking = () => {
                             <div className="flex justify-between items-center">
                                 <span className="text-slate-500 font-medium">{l.provider}:</span>
                                 <span className="font-black text-slate-900 dark:text-white">
-                                    {selectedMachine.providerName || 'Raju Patil Farm Services'}
+                                    {selectedMachine.providerName || 'Provider'}
                                 </span>
                             </div>
                             <div className="flex justify-between items-center">
