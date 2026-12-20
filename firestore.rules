@@ -1,0 +1,84 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - name: string (required, 1..100 chars, mutable by owner)
+//   - email: string (required, 1..320 chars, must match Auth token email on create, immutable)
+//   - phone: string (required, 1..15 chars, mutable by owner)
+//   - role: string (required, 'farmer' or 'provider' on create, immutable)
+//   - createdAt: timestamp (required, must equal request.time on create, immutable)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the authenticated user owns the resource by UID
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    // Validate editable user profile fields (shared across create and update)
+    function isValidUserProfile(data) {
+      return data.name is string &&
+             data.name.size() > 0 &&
+             data.name.size() <= 100 &&
+             data.phone is string &&
+             data.phone.size() > 0 &&
+             data.phone.size() <= 15;
+    }
+
+    // Validate complete user document schema on creation
+    function isValidUserCreate(data) {
+      return data.keys().hasOnly(['name', 'email', 'phone', 'role', 'createdAt']) &&
+             data.keys().hasAll(['name', 'email', 'phone', 'role', 'createdAt']) &&
+             isValidUserProfile(data) &&
+             data.email is string &&
+             data.email.size() > 0 &&
+             data.email.size() <= 320 &&
+             data.role is string &&
+             data.role in ['farmer', 'provider'] &&
+             request.auth.token.email is string &&
+             data.email.lower() == request.auth.token.email.lower() &&
+             data.createdAt == request.time;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      // Strictly isolate PII (email, phone) to the document owner
+      allow read: if isOwner(uid);
+
+      // Owner-only registration with verified email, non-privileged role, and server timestamp
+      allow create: if isOwner(uid) &&
+                       isValidUserCreate(request.resource.data);
+
+      // Owner-only profile update restricted strictly to name and phone; role and metadata immutable
+      allow update: if isOwner(uid) &&
+                       request.resource.data.role == resource.data.role &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone']) &&
+                       isValidUserProfile(request.resource.data);
+
+      // Prevent client-side deletion of user profile documents
+      allow delete: if false;
+    }
+
+    // Default deny catch-all for all other collections and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
