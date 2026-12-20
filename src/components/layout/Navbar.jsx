@@ -1,16 +1,15 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bell, Search, Sun, Moon, User, Menu, LogOut, Settings } from 'lucide-react';
-import { useAuth, DEMO_USERS } from '../../context/AuthContext';
+import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useWallet } from '../../context/WalletContext';
 import { Wallet as WalletIcon, Plus, UserCheck } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 
 const Navbar = ({ setSidebarOpen }) => {
-    const { user, logout, switchUser } = useAuth();
-    const navigate = useNavigate();
+    const { user, logout } = useAuth();
     const { isDark, toggleTheme } = useTheme();
     const { t, lang, setLang } = useLanguage();
     const { balance } = useWallet();
@@ -152,46 +151,6 @@ const Navbar = ({ setSidebarOpen }) => {
                                     <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 mb-2">
                                         <p className="text-sm font-bold truncate">{user?.name}</p>
                                         <p className="text-xs text-slate-500 truncate">{user?.role?.toUpperCase()} Account</p>
-                                    </div>
-
-                                    {/* Quick Role Switcher for Hackathon Testing */}
-                                    <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800 mb-1">
-                                        <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5">Switch Profile</p>
-                                        <div className="space-y-1">
-                                            <button
-                                                onClick={() => {
-                                                    switchUser(DEMO_USERS.FARMER);
-                                                    setShowProfileMenu(false);
-                                                    navigate('/');
-                                                }}
-                                                className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center justify-between ${user?.id === 'farmer_1' ? 'bg-primary-50 dark:bg-primary-950/30 text-primary-600' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-                                            >
-                                                <span>👨‍🌾 Farmer (Rajesh)</span>
-                                                {user?.id === 'farmer_1' && <span className="text-[9px] bg-primary-600 text-white px-1.5 py-0.5 rounded">Active</span>}
-                                            </button>
-                                            <button
-                                                onClick={() => {
-                                                    switchUser(DEMO_USERS.PROVIDER_A);
-                                                    setShowProfileMenu(false);
-                                                    navigate('/provider-hub');
-                                                }}
-                                                className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center justify-between ${user?.id === 'provider_1' ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-                                            >
-                                                <span>🚜 Provider A (Raju)</span>
-                                                {user?.id === 'provider_1' && <span className="text-[9px] bg-emerald-600 text-white px-1.5 py-0.5 rounded">Active</span>}
-                                            </button>
-                                            <button
-                                                onClick={() => {
-                                                    switchUser(DEMO_USERS.PROVIDER_B);
-                                                    setShowProfileMenu(false);
-                                                    navigate('/provider-hub');
-                                                }}
-                                                className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center justify-between ${user?.id === 'provider_2' ? 'bg-blue-50 dark:bg-blue-950/30 text-blue-600' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-                                            >
-                                                <span>🌾 Provider B (Sanjay)</span>
-                                                {user?.id === 'provider_2' && <span className="text-[9px] bg-blue-600 text-white px-1.5 py-0.5 rounded">Active</span>}
-                                            </button>
-                                        </div>
                                     </div>
 
                                     <button
