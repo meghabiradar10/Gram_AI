@@ -1,6 +1,12 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import {
+    onAuthStateChanged,
+    signInWithEmailAndPassword,
+    createUserWithEmailAndPassword,
+    deleteUser,
+    signOut
+} from 'firebase/auth';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 
 const AuthContext = createContext();
@@ -15,6 +21,7 @@ export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
     const [authError, setAuthError] = useState(null);
+    const registeringRef = useRef(false);
 
     useEffect(() => {
         let cancelled = false;
@@ -25,6 +32,10 @@ export const AuthProvider = ({ children }) => {
                     setUser(null);
                     setLoading(false);
                 }
+                return;
+            }
+
+            if (registeringRef.current) {
                 return;
             }
 
@@ -93,13 +104,69 @@ export const AuthProvider = ({ children }) => {
         }
     };
 
+    const register = async ({ name, email, phone, password, role }) => {
+        if (role !== 'farmer' && role !== 'provider') {
+            const roleError = new Error('Invalid account role selected.');
+            setAuthError(roleError.message);
+            throw roleError;
+        }
+
+        setAuthError(null);
+        setLoading(true);
+        registeringRef.current = true;
+        let createdAuthUser = null;
+
+        try {
+            const credential = await createUserWithEmailAndPassword(auth, email, password);
+            createdAuthUser = credential.user;
+
+            await setDoc(doc(db, 'users', createdAuthUser.uid), {
+                name,
+                email,
+                phone,
+                role,
+                createdAt: serverTimestamp(),
+            });
+
+            setAuthError(null);
+            setUser({
+                id: createdAuthUser.uid,
+                email: createdAuthUser.email || email,
+                name,
+                role,
+                phone,
+                tier: getDefaultTier(role),
+            });
+
+            return createdAuthUser;
+        } catch (error) {
+            if (createdAuthUser) {
+                try {
+                    await deleteUser(createdAuthUser);
+                } catch (deleteError) {
+                    console.error('Failed to clean up Auth account after profile error:', deleteError);
+                    try {
+                        await signOut(auth);
+                    } catch (signOutError) {
+                        console.error('Failed to sign out after registration error:', signOutError);
+                    }
+                }
+            }
+            setAuthError(error?.message || 'Registration failed. Please try again.');
+            throw error;
+        } finally {
+            registeringRef.current = false;
+            setLoading(false);
+        }
+    };
+
     const logout = async () => {
         setAuthError(null);
         await signOut(auth);
     };
 
     return (
-        <AuthContext.Provider value={{ user, login, logout, loading, role: user?.role, authError }}>
+        <AuthContext.Provider value={{ user, login, register, logout, loading, role: user?.role, authError }}>
             {children}
         </AuthContext.Provider>
     );
