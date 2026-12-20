@@ -1,124 +1,105 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useState, useEffect } from 'react';
+import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db } from '../firebase';
 
 const AuthContext = createContext();
 
-export const DEMO_USERS = {
-    FARMER: {
-        id: 'farmer_1',
-        name: 'Rajesh Farmer',
-        role: 'farmer',
-        phone: '9876543210',
-        village: 'Kothrud, Pune',
-        tier: 'Gold Member',
-        token: 'mock_jwt_farmer_1',
-        lastLogin: new Date().toISOString(),
-    },
-    PROVIDER_A: {
-        id: 'provider_1',
-        name: 'Raju Patil Farm Services',
-        role: 'provider',
-        phone: '9876543211',
-        village: 'Kothrud, Pune',
-        tier: 'Verified Fleet Partner',
-        token: 'mock_jwt_provider_1',
-        lastLogin: new Date().toISOString(),
-    },
-    PROVIDER_B: {
-        id: 'provider_2',
-        name: 'Sanjay Deshmukh Rentals',
-        role: 'provider',
-        phone: '9876543212',
-        village: 'Nashik Rural',
-        tier: 'Verified Fleet Partner',
-        token: 'mock_jwt_provider_2',
-        lastLogin: new Date().toISOString(),
-    },
-    ADMIN: {
-        id: 'admin_1',
-        name: 'System Admin',
-        role: 'admin',
-        phone: '9876543213',
-        tier: 'Super Admin',
-        token: 'mock_jwt_admin_1',
-        lastLogin: new Date().toISOString(),
-    }
+const getDefaultTier = (role) => {
+    if (role === 'admin' || role === 'superadmin') return 'Super Admin';
+    if (role === 'provider') return 'Verified Fleet Partner';
+    return 'Gold Member';
 };
 
 export const AuthProvider = ({ children }) => {
-    const [user, setUser] = useState(() => {
-        const savedSession = localStorage.getItem('gramai_session');
-        if (savedSession) {
+    const [user, setUser] = useState(null);
+    const [loading, setLoading] = useState(true);
+    const [authError, setAuthError] = useState(null);
+
+    useEffect(() => {
+        let cancelled = false;
+
+        const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+            if (!firebaseUser) {
+                if (!cancelled) {
+                    setUser(null);
+                    setLoading(false);
+                }
+                return;
+            }
+
             try {
-                return JSON.parse(savedSession);
-            } catch (e) {
-                console.error("Failed to parse saved session", e);
+                const profileSnap = await getDoc(doc(db, 'users', firebaseUser.uid));
+                if (cancelled) return;
+
+                if (!profileSnap.exists()) {
+                    setAuthError('User profile not found. Please register or contact support.');
+                    setUser(null);
+                    await signOut(auth);
+                    return;
+                }
+
+                const profile = profileSnap.data();
+                if (!profile?.role) {
+                    setAuthError('User profile is missing an assigned role.');
+                    setUser(null);
+                    await signOut(auth);
+                    return;
+                }
+
+                setAuthError(null);
+                setUser({
+                    id: firebaseUser.uid,
+                    email: firebaseUser.email || profile.email || '',
+                    name: profile.name || firebaseUser.displayName || 'User',
+                    role: profile.role,
+                    phone: profile.phone || '',
+                    tier: profile.tier || getDefaultTier(profile.role),
+                });
+            } catch (error) {
+                console.error('Failed to load user profile:', error);
+                if (!cancelled) {
+                    setAuthError('Unable to load your user profile. Please try again.');
+                    setUser(null);
+                }
+                try {
+                    await signOut(auth);
+                } catch (signOutError) {
+                    console.error('Failed to sign out after profile error:', signOutError);
+                }
+            } finally {
+                if (!cancelled) {
+                    setLoading(false);
+                }
             }
-        }
-        return null;
-    });
-    const [loading, setLoading] = useState(false);
+        });
 
-    const login = async (role, phone = '', name = '', customId = null) => {
-        setLoading(true);
-        // Brief simulated API delay
-        await new Promise(resolve => setTimeout(resolve, 500));
-
-        let resolvedId = customId;
-        let resolvedName = name;
-        let resolvedPhone = phone;
-
-        if (role === 'farmer') {
-            resolvedId = customId || (phone === '9876543210' || !phone ? 'farmer_1' : `farmer_${phone.replace(/\D/g, '')}`);
-            resolvedName = name || (resolvedId === 'farmer_1' ? 'Rajesh Farmer' : 'Farmer User');
-            resolvedPhone = phone || '9876543210';
-        } else if (role === 'provider') {
-            if (customId === 'provider_2' || phone === '9876543212' || (name && name.toLowerCase().includes('sanjay'))) {
-                resolvedId = 'provider_2';
-                resolvedName = name || 'Sanjay Deshmukh Rentals';
-                resolvedPhone = phone || '9876543212';
-            } else if (customId === 'provider_1' || phone === '9876543211' || !phone || (name && name.toLowerCase().includes('raju'))) {
-                resolvedId = 'provider_1';
-                resolvedName = name || 'Raju Patil Farm Services';
-                resolvedPhone = phone || '9876543211';
-            } else {
-                resolvedId = customId || `provider_${phone.replace(/\D/g, '')}`;
-                resolvedName = name || 'Equipment Partner';
-                resolvedPhone = phone;
-            }
-        } else if (role === 'admin' || role === 'superadmin') {
-            resolvedId = 'admin_1';
-            resolvedName = name || 'System Admin';
-            resolvedPhone = phone || '9876543213';
-        }
-
-        const mockUser = {
-            id: resolvedId,
-            name: resolvedName,
-            role: role,
-            phone: resolvedPhone,
-            tier: role === 'admin' ? 'Super Admin' : role === 'provider' ? 'Verified Fleet Partner' : 'Gold Member',
-            token: `mock_jwt_${resolvedId}`,
-            lastLogin: new Date().toISOString(),
+        return () => {
+            cancelled = true;
+            unsubscribe();
         };
+    }, []);
 
-        setUser(mockUser);
-        localStorage.setItem('gramai_session', JSON.stringify(mockUser));
-        setLoading(false);
-        return mockUser;
+    const login = async (email, password) => {
+        setAuthError(null);
+        setLoading(true);
+        try {
+            const credential = await signInWithEmailAndPassword(auth, email, password);
+            return credential.user;
+        } catch (error) {
+            setAuthError(error?.message || 'Login failed. Please check your credentials.');
+            setLoading(false);
+            throw error;
+        }
     };
 
-    const switchUser = (targetUser) => {
-        setUser(targetUser);
-        localStorage.setItem('gramai_session', JSON.stringify(targetUser));
-    };
-
-    const logout = () => {
-        setUser(null);
-        localStorage.removeItem('gramai_session');
+    const logout = async () => {
+        setAuthError(null);
+        await signOut(auth);
     };
 
     return (
-        <AuthContext.Provider value={{ user, login, logout, switchUser, loading, role: user?.role }}>
+        <AuthContext.Provider value={{ user, login, logout, loading, role: user?.role, authError }}>
             {children}
         </AuthContext.Provider>
     );
