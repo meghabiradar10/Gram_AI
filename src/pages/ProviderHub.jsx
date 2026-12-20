@@ -29,28 +29,25 @@ import { toast } from 'react-toastify';
 import { useAuth } from '../context/AuthContext';
 import { useWallet } from '../context/WalletContext';
 import {
-    getEquipmentsByProvider,
     getBookingsByProvider,
+    updateBookingStatus
+} from '../data/platformStore';
+import {
+    subscribeProviderEquipments,
     addEquipment,
     updateEquipment,
     toggleEquipmentAvailability,
     deleteEquipment,
-    updateBookingStatus
-} from '../data/platformStore';
+    addSampleFleet,
+    PRESET_IMAGES
+} from '../services/equipmentService';
 import GpsMap from '../components/common/GpsMap';
-
-const PRESET_IMAGES = [
-    { label: 'Mahindra Tractor', url: 'https://images.unsplash.com/photo-1594487730598-a6691c29e1eb?auto=format&fit=crop&q=80&w=600' },
-    { label: 'Rotavator / Tiller', url: 'https://images.unsplash.com/photo-1592982537447-7440770cbfc9?auto=format&fit=crop&q=80&w=600' },
-    { label: 'Combine Harvester', url: 'https://images.unsplash.com/photo-1589923188900-85dae523342b?auto=format&fit=crop&q=80&w=600' },
-    { label: 'Field Leveller', url: 'https://images.unsplash.com/photo-1543466835-00a7907e9de1?auto=format&fit=crop&q=80&w=600' },
-];
 
 const ProviderHub = () => {
     const { user } = useAuth();
     const { refreshWallet } = useWallet();
 
-    const providerId = user?.id || 'provider_1';
+    const providerId = user?.id;
 
     // State
     const [activeTab, setActiveTab] = useState('fleet'); // 'fleet' | 'bookings' | 'map'
@@ -74,11 +71,14 @@ const ProviderHub = () => {
     const [formDesc, setFormDesc] = useState('');
     const [formImg, setFormImg] = useState(PRESET_IMAGES[0].url);
     const [formAvailable, setFormAvailable] = useState(true);
+    const [saving, setSaving] = useState(false);
 
     const loadData = useCallback(() => {
-        const eq = getEquipmentsByProvider(providerId);
+        if (!providerId) {
+            setBookingsList([]);
+            return;
+        }
         const bk = getBookingsByProvider(providerId);
-        setEquipments(eq);
         setBookingsList(bk);
     }, [providerId]);
 
@@ -91,6 +91,16 @@ const ProviderHub = () => {
             clearInterval(interval);
         };
     }, [loadData]);
+
+    useEffect(() => {
+        if (!providerId) return;
+        const unsubscribe = subscribeProviderEquipments(
+            providerId,
+            (items) => setEquipments(items),
+            (err) => toast.error(err?.message || 'Failed to load equipment fleet')
+        );
+        return unsubscribe;
+    }, [providerId]);
 
     // Metrics
     const totalEarnings = useMemo(() => {
@@ -142,63 +152,107 @@ const ProviderHub = () => {
         setShowAddModal(true);
     };
 
-    const handleSaveEquipment = (e) => {
+    const handleSaveEquipment = async (e) => {
         e.preventDefault();
-        if (!formName.trim()) return toast.error("Please enter equipment name");
-        if (!formPrice || isNaN(Number(formPrice))) return toast.error("Please enter valid price");
-
-        if (editingEquipment) {
-            updateEquipment(editingEquipment.id, {
-                name: formName,
-                category: formCategory,
-                hp: formHp,
-                pricePerHour: Number(formPrice),
-                priceUnit: formPriceUnit,
-                location: formLocation,
-                description: formDesc,
-                img: formImg,
-                availability: formAvailable,
-                status: formAvailable ? 'Ready' : 'Maintenance'
-            });
-            toast.success("Equipment details updated successfully!");
-        } else {
-            addEquipment({
-                name: formName,
-                category: formCategory,
-                hp: formHp,
-                pricePerHour: Number(formPrice),
-                priceUnit: formPriceUnit,
-                ownerId: providerId,
-                ownerName: user?.name || 'Provider',
-                ownerPhone: user?.phone || '9876543210',
-                availability: formAvailable,
-                location: formLocation,
-                description: formDesc || `${formHp} agricultural ${formCategory} available for rent in ${formLocation}.`,
-                img: formImg,
-                rating: 4.8,
-                reviewsCount: 0,
-                status: formAvailable ? 'Ready' : 'Maintenance',
-            });
-            toast.success("New equipment registered and listed for rental!");
+        if (saving) return;
+        const trimmedName = formName.trim();
+        if (!trimmedName) return toast.error("Please enter equipment name");
+        if (trimmedName.length > 100) return toast.error("Equipment name must be 100 characters or fewer");
+        const parsedPrice = Number(formPrice);
+        if (!formPrice || Number.isNaN(parsedPrice) || parsedPrice <= 0 || parsedPrice > 100000) {
+            return toast.error("Please enter valid price (₹1 - ₹1,00,000)");
         }
+        if (!user?.id) return toast.error("Please sign in to manage equipment");
 
-        setShowAddModal(false);
-        loadData();
+        setSaving(true);
+        try {
+            if (editingEquipment) {
+                await updateEquipment(editingEquipment.id, {
+                    name: trimmedName,
+                    category: formCategory,
+                    hp: formHp,
+                    pricePerHour: parsedPrice,
+                    priceUnit: formPriceUnit,
+                    location: formLocation,
+                    description: formDesc,
+                    img: formImg,
+                    availability: formAvailable,
+                    status: formAvailable ? 'Ready' : 'Maintenance'
+                });
+                toast.success("Equipment details updated successfully!");
+            } else {
+                await addEquipment(
+                    {
+                        id: user.id,
+                        name: user.name || 'Provider',
+                        phone: user.phone || ''
+                    },
+                    {
+                        name: trimmedName,
+                        category: formCategory,
+                        hp: formHp,
+                        pricePerHour: parsedPrice,
+                        priceUnit: formPriceUnit,
+                        availability: formAvailable,
+                        location: formLocation,
+                        description: formDesc || `${formHp} agricultural ${formCategory} available for rent in ${formLocation}.`,
+                        img: formImg,
+                        rating: 4.8,
+                        reviewsCount: 0
+                    }
+                );
+                toast.success("New equipment registered and listed for rental!");
+            }
+            setShowAddModal(false);
+        } catch (err) {
+            toast.error(err?.message || "Failed to save equipment");
+        } finally {
+            setSaving(false);
+        }
     };
 
-    const handleToggleAvailability = (eqId) => {
-        const updated = toggleEquipmentAvailability(eqId);
-        if (updated) {
-            toast.info(`${updated.name} marked as ${updated.availability ? 'Available' : 'Unavailable'}`);
-            loadData();
+    const handleToggleAvailability = async (eqId, currentAvailability) => {
+        if (saving) return;
+        setSaving(true);
+        try {
+            const nextAvailability = await toggleEquipmentAvailability(eqId, currentAvailability);
+            toast.info(`Equipment marked as ${nextAvailability ? 'Available' : 'Unavailable'}`);
+        } catch (err) {
+            toast.error(err?.message || "Failed to update availability");
+        } finally {
+            setSaving(false);
         }
     };
 
-    const handleDelete = (eqId, name) => {
-        if (window.confirm(`Are you sure you want to remove "${name}" from your fleet?`)) {
-            deleteEquipment(eqId);
+    const handleDelete = async (eqId, name) => {
+        if (saving) return;
+        if (!window.confirm(`Are you sure you want to remove "${name}" from your fleet?`)) return;
+        setSaving(true);
+        try {
+            await deleteEquipment(eqId);
             toast.success("Equipment removed from fleet.");
-            loadData();
+        } catch (err) {
+            toast.error(err?.message || "Failed to delete equipment");
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handleAddSampleFleet = async () => {
+        if (saving) return;
+        if (!user?.id) return toast.error("Please sign in to add sample equipment");
+        setSaving(true);
+        try {
+            await addSampleFleet({
+                id: user.id,
+                name: user.name || 'Provider',
+                phone: user.phone || ''
+            });
+            toast.success("Sample equipment fleet added!");
+        } catch (err) {
+            toast.error(err?.message || "Failed to add sample fleet");
+        } finally {
+            setSaving(false);
         }
     };
 
@@ -358,9 +412,19 @@ const ProviderHub = () => {
                             <p className="text-sm text-slate-400 max-w-md mt-2 mb-6">
                                 Start sharing your tractors, harvesters, or agricultural machinery with nearby farmers and earn rental income.
                             </p>
-                            <button onClick={openAddModal} className="btn-primary flex items-center gap-2">
-                                <Plus className="w-5 h-5" /> Add Your First Machine
-                            </button>
+                            <div className="flex flex-wrap items-center justify-center gap-3">
+                                <button onClick={openAddModal} disabled={saving} className="btn-primary flex items-center gap-2 disabled:opacity-50">
+                                    <Plus className="w-5 h-5" /> Add Your First Machine
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleAddSampleFleet}
+                                    disabled={saving}
+                                    className="px-5 py-3 rounded-2xl font-bold text-sm bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-all disabled:opacity-50"
+                                >
+                                    {saving ? 'Adding...' : 'Add sample fleet'}
+                                </button>
+                            </div>
                         </div>
                     ) : (
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -431,8 +495,9 @@ const ProviderHub = () => {
                                         {/* Actions */}
                                         <div className="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
                                             <button
-                                                onClick={() => handleToggleAvailability(eq.id)}
-                                                className={`flex-1 py-2.5 px-3 rounded-xl font-bold text-xs transition-all ${
+                                                onClick={() => handleToggleAvailability(eq.id, eq.availability)}
+                                                disabled={saving}
+                                                className={`flex-1 py-2.5 px-3 rounded-xl font-bold text-xs transition-all disabled:opacity-50 ${
                                                     eq.availability
                                                         ? 'bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/20'
                                                         : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-600 dark:bg-emerald-950/20'
@@ -443,16 +508,18 @@ const ProviderHub = () => {
 
                                             <button
                                                 onClick={() => openEditModal(eq)}
+                                                disabled={saving}
                                                 title="Edit Equipment"
-                                                className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-all"
+                                                className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-all disabled:opacity-50"
                                             >
                                                 <Edit3 className="w-4 h-4" />
                                             </button>
 
                                             <button
                                                 onClick={() => handleDelete(eq.id, eq.name)}
+                                                disabled={saving}
                                                 title="Delete Equipment"
-                                                className="p-2.5 rounded-xl bg-slate-100 hover:bg-red-50 hover:text-red-600 dark:bg-slate-800 dark:hover:bg-red-950/30 text-slate-400 transition-all"
+                                                className="p-2.5 rounded-xl bg-slate-100 hover:bg-red-50 hover:text-red-600 dark:bg-slate-800 dark:hover:bg-red-950/30 text-slate-400 transition-all disabled:opacity-50"
                                             >
                                                 <Trash2 className="w-4 h-4" />
                                             </button>
@@ -847,9 +914,10 @@ const ProviderHub = () => {
 
                                 <button
                                     type="submit"
-                                    className="btn-primary w-full py-4 text-base font-bold shadow-lg shadow-primary-600/30 mt-4"
+                                    disabled={saving}
+                                    className="btn-primary w-full py-4 text-base font-bold shadow-lg shadow-primary-600/30 mt-4 disabled:opacity-60"
                                 >
-                                    {editingEquipment ? 'Save Changes' : 'Publish Equipment Listing'}
+                                    {saving ? 'Saving...' : (editingEquipment ? 'Save Changes' : 'Publish Equipment Listing')}
                                 </button>
                             </form>
                         </motion.div>

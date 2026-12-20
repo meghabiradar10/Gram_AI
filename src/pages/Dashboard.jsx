@@ -30,7 +30,8 @@ import {
 import { Line, Bar, Doughnut } from 'react-chartjs-2';
 import { useAuth } from '../context/AuthContext';
 import { bookings } from '../data/mockDB';
-import { getEquipmentsByProvider, getBookingsByProvider, updateBookingStatus } from '../data/platformStore';
+import { getBookingsByProvider, updateBookingStatus } from '../data/platformStore';
+import { subscribeProviderEquipments } from '../services/equipmentService';
 import Skeleton from '../components/common/Skeleton';
 import GpsMap from '../components/common/GpsMap';
 
@@ -271,20 +272,20 @@ const FarmerDash = ({ user, loading, t, weather, weatherLoading, navigate }) => 
 };
 
 const ProviderDash = ({ user, loading, navigate }) => {
-    const providerId = user?.id || 'provider_1';
+    const providerId = user?.id;
     const [providerEquipments, setProviderEquipments] = useState([]);
     const [providerBookings, setProviderBookings] = useState([]);
     const [showHeatmap, setShowHeatmap] = useState(false);
     const [selectedBooking, setSelectedBooking] = useState(null);
 
     const loadProviderData = useCallback(() => {
-        const eq = getEquipmentsByProvider(providerId);
+        if (!providerId) return;
         const bk = getBookingsByProvider(providerId);
-        setProviderEquipments(eq);
         setProviderBookings(bk);
     }, [providerId]);
 
     useEffect(() => {
+        if (!providerId) return;
         loadProviderData();
         window.addEventListener('storage', loadProviderData);
         const interval = setInterval(loadProviderData, 1500);
@@ -292,7 +293,17 @@ const ProviderDash = ({ user, loading, navigate }) => {
             window.removeEventListener('storage', loadProviderData);
             clearInterval(interval);
         };
-    }, [loadProviderData]);
+    }, [loadProviderData, providerId]);
+
+    useEffect(() => {
+        if (!providerId) return;
+        const unsubscribe = subscribeProviderEquipments(
+            providerId,
+            (items) => setProviderEquipments(items),
+            () => {}
+        );
+        return unsubscribe;
+    }, [providerId]);
 
     // Dynamic metrics
     const totalRevenue = providerBookings
