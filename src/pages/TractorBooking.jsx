@@ -11,12 +11,15 @@ import { useLanguage } from '../context/LanguageContext';
 import { useWallet } from '../context/WalletContext';
 import { useAuth } from '../context/AuthContext';
 import {
-    createBooking,
-    addWalletCredit,
-    getAllBookings,
-    updateBookingStatus,
-    updateBooking
+    addWalletCredit
 } from '../data/platformStore';
+import {
+    createBooking,
+    subscribeBooking,
+    updateBookingStatus,
+    updateBookingPayment,
+    completeBooking
+} from '../services/bookingService';
 import {
     subscribeAvailableEquipments,
     mapEquipmentCategoryToGroup,
@@ -173,6 +176,8 @@ const TractorBooking = () => {
     const { user } = useAuth();
     const [activeBookingId, setActiveBookingId] = useState(null);
     const [bookingStatus, setBookingStatus] = useState('PENDING');
+    const [saving, setSaving] = useState(false);
+    const bookingStatusRef = useRef('PENDING');
     const [availableMachines, setAvailableMachines] = useState([]);
     const [machinesLoading, setMachinesLoading] = useState(true);
 
@@ -300,37 +305,47 @@ const TractorBooking = () => {
 
     const { spendFunds } = useWallet();
 
-    const handleFinishWork = () => {
-        const bId = activeBookingId || `TRC-${Math.floor(Math.random() * 90000) + 10000}`;
+    const handleFinishWork = async () => {
+        if (saving || !activeBookingId) return;
         const machineTitle = (selectedMachine?.name && getVal(selectedMachine.name)) || 'Tractor';
         const targetProviderId = selectedMachine?.providerId;
 
-        // 1. Debit Farmer Wallet
-        spendFunds(finalTotal, `Tractor Service: ${village || 'Kothrud'} (${machineTitle})`, {
-            bookingId: bId,
-            equipmentId: selectedMachine?.id || 'rotavator'
-        });
-
-        // 2. Finalize Booking in Shared Store
-        updateBooking(bId, {
-            status: 'COMPLETED',
-            paymentStatus: 'Paid',
-            amount: finalTotal,
-            hours: parseFloat(finalHours) || 2
-        });
-        updateBookingStatus(bId, 'COMPLETED');
-
-        // 3. Credit target provider's Wallet
-        if (targetProviderId) {
-            addWalletCredit(targetProviderId, finalTotal, `Rental Payment: ${machineTitle} (Farmer: ${user?.name || 'Farmer'})`, {
-                bookingId: bId,
-                equipmentId: selectedMachine?.id || 'eq_p1_1',
-                farmerId: user?.id,
-                category: 'Equipment Rental'
+        setSaving(true);
+        try {
+            // 1. Debit Farmer Wallet (stop before completing booking if payment fails)
+            const paid = spendFunds(finalTotal, `Tractor Service: ${village || 'Kothrud'} (${machineTitle})`, {
+                bookingId: activeBookingId,
+                equipmentId: selectedMachine?.id || 'rotavator'
             });
-        }
+            if (!paid) {
+                toast.error('Payment failed due to insufficient wallet balance. Booking was not completed.');
+                return;
+            }
 
-        setStage('completed');
+            // 2. Finalize Booking in Firestore (do not overwrite immutable amount or hours)
+            if (bookingStatusRef.current !== 'COMPLETED') {
+                await completeBooking(activeBookingId, {
+                    paymentStatus: 'Paid',
+                    paymentMode
+                });
+            }
+
+            // 3. Credit target provider's Wallet (localStorage for now)
+            if (targetProviderId) {
+                addWalletCredit(targetProviderId, finalTotal, `Rental Payment: ${machineTitle} (Farmer: ${user?.name || 'Farmer'})`, {
+                    bookingId: activeBookingId,
+                    equipmentId: selectedMachine?.id || 'eq_p1_1',
+                    farmerId: user?.id,
+                    category: 'Equipment Rental'
+                });
+            }
+
+            setStage('completed');
+        } catch (err) {
+            toast.error(err?.message || 'Failed to complete booking');
+        } finally {
+            setSaving(false);
+        }
     };
 
     const getVal = (v) => {
@@ -345,16 +360,21 @@ const TractorBooking = () => {
         setMapCenter({ lat: item.lat, lng: item.lng, name: item.name });
     };
 
-    // Poll and listen for Provider Accept/Reject decisions
     useEffect(() => {
-        if (stage !== 'waiting_acceptance' || !activeBookingId) return;
+        bookingStatusRef.current = bookingStatus;
+    }, [bookingStatus]);
 
-        const syncBookingState = () => {
-            const allB = getAllBookings();
-            const curr = allB.find(b => b.id === activeBookingId);
-            if (curr && curr.status) {
-                const norm = curr.status.toUpperCase();
-                if (norm !== bookingStatus) {
+    // Real-time Firestore listener for the farmer's active booking
+    useEffect(() => {
+        if (!activeBookingId) return;
+
+        const unsubscribe = subscribeBooking(
+            activeBookingId,
+            (curr) => {
+                if (!curr?.status) return;
+                const norm = curr.status;
+                if (norm !== bookingStatusRef.current) {
+                    bookingStatusRef.current = norm;
                     setBookingStatus(norm);
                     if (norm === 'ACCEPTED') {
                         toast.success(l.requestAccepted);
@@ -362,28 +382,14 @@ const TractorBooking = () => {
                         toast.error(l.requestRejected);
                     }
                 }
+            },
+            (err) => {
+                toast.error(err?.message || 'Failed to sync booking status');
             }
-        };
+        );
 
-        syncBookingState();
-        const poll = setInterval(syncBookingState, 1200);
-        window.addEventListener('storage', syncBookingState);
-        return () => {
-            clearInterval(poll);
-            window.removeEventListener('storage', syncBookingState);
-        };
-    }, [stage, activeBookingId, bookingStatus, l.requestAccepted, l.requestRejected]);
-
-    const handleSimulateProviderResponse = (decision) => {
-        if (!activeBookingId) return;
-        updateBookingStatus(activeBookingId, decision);
-        setBookingStatus(decision);
-        if (decision === 'ACCEPTED') {
-            toast.success(l.requestAccepted);
-        } else {
-            toast.error(l.requestRejected);
-        }
-    };
+        return unsubscribe;
+    }, [activeBookingId, l.requestAccepted, l.requestRejected]);
 
     useEffect(() => {
         if (stage === 'inprogress') {
@@ -448,57 +454,77 @@ const TractorBooking = () => {
     const handleCatSelect = (cat) => { setSelectedCat(cat); setStage('select'); };
 
     // 1. Farmer sends booking request to that particular provider
-    const handleBook = (machine) => {
-        setSelectedMachine(machine);
-        const bId = `TRC-${Math.floor(Math.random() * 90000) + 10000}`;
-        setActiveBookingId(bId);
-        setBookingStatus('PENDING');
-
-        const pId = machine.providerId;
-        const pName = machine.providerName || 'Provider';
+    const handleBook = async (machine) => {
+        if (saving) return;
         const machineTitle = (machine?.name && getVal(machine.name)) || 'Tractor';
         const catLabel = selectedCat ? getVal(selectedCat.label) : 'Land Prep';
+        const machineHourlyRate = isGroup ? Math.round(machine.price * 0.8) : machine.price;
+        const bookingHours = parseFloat(estHours.toFixed(1)) || 2;
+        const bookingAmount = Math.max(1, Math.round(machineHourlyRate * bookingHours));
 
-        createBooking({
-            id: bId,
-            farmerId: user?.id,
-            farmerName: user?.name || 'Farmer',
-            farmerPhone: user?.phone || '',
-            providerId: pId,
-            providerName: pName,
-            equipmentId: machine.id,
-            equipmentName: machineTitle,
-            category: catLabel,
-            amount: estTotal,
-            hours: parseFloat(estHours.toFixed(1)) || 2,
-            date: new Date().toISOString(),
-            location: location || village || 'Kothrud, Pune',
-            plotNo: plotNo || 'Plot #1',
-            status: 'PENDING',
-            paymentStatus: 'Pending',
-            paymentMode: null,
-            notes: `Requested ${machineTitle} for ${catLabel} in ${village || 'Field'}`
-        });
+        setSaving(true);
+        try {
+            const created = await createBooking(user, machine, {
+                equipmentName: machineTitle,
+                category: catLabel,
+                amount: bookingAmount,
+                hours: bookingHours,
+                location: location || village || 'Kothrud, Pune',
+                plotNo: plotNo || 'Plot #1',
+                notes: `Requested ${machineTitle} for ${catLabel} in ${village || 'Field'}`
+            });
 
-        toast.info(`${l.bookingRequestSent}: ${pName}`);
-        // 2. Farmer sees waiting notification (Do not show payment method immediately)
-        setStage('waiting_acceptance');
+            setSelectedMachine(machine);
+            setActiveBookingId(created.id);
+            bookingStatusRef.current = 'PENDING';
+            setBookingStatus('PENDING');
+            toast.info(`${l.bookingRequestSent}: ${created.providerName}`);
+            // 2. Farmer sees waiting notification (Do not show payment method immediately)
+            setStage('waiting_acceptance');
+        } catch (err) {
+            toast.error(err?.message || 'Failed to send booking request');
+        } finally {
+            setSaving(false);
+        }
     };
 
     // 6. Payment method confirmation (appears only after provider acceptance)
-    const handlePay = (mode) => {
-        setPaymentMode(mode);
+    const handlePay = async (mode) => {
+        if (saving || !activeBookingId) return;
         const payStatusDesc = mode === 'cash' ? 'Pay on Delivery' : 'Credit / Pay Later';
-        if (activeBookingId) {
-            updateBooking(activeBookingId, {
+
+        setSaving(true);
+        try {
+            await updateBookingPayment(activeBookingId, {
                 paymentMode: mode,
-                paymentStatus: payStatusDesc,
-                status: 'ACCEPTED'
+                paymentStatus: payStatusDesc
             });
+            setPaymentMode(mode);
+            toast.success(lang === 'mr' ? 'पेमेंट पद्धत निवडली!' : 'Payment method confirmed!');
+            // 7. Tractor Arrival or Scheduling
+            setStage('arriving');
+        } catch (err) {
+            toast.error(err?.message || 'Failed to save payment method');
+        } finally {
+            setSaving(false);
         }
-        toast.success(lang === 'mr' ? 'पेमेंट पद्धत निवडली!' : 'Payment method confirmed!');
-        // 7. Tractor Arrival or Scheduling
-        setStage('arriving');
+    };
+
+    const handleStartWork = async () => {
+        if (saving || !activeBookingId) return;
+        setSaving(true);
+        try {
+            if (bookingStatusRef.current !== 'IN PROGRESS') {
+                await updateBookingStatus(activeBookingId, 'IN PROGRESS');
+                bookingStatusRef.current = 'IN PROGRESS';
+                setBookingStatus('IN PROGRESS');
+            }
+            setStage('inprogress');
+        } catch (err) {
+            toast.error(err?.message || 'Failed to start service');
+        } finally {
+            setSaving(false);
+        }
     };
 
     const resetAll = () => { 
@@ -658,7 +684,7 @@ const TractorBooking = () => {
                                 </div>
                             ) : (
                                 categoryMachines.map(m => (
-                                    <button key={m.id} onClick={() => handleBook(m)} className="w-full flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-green-500 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all text-left group">
+                                    <button key={m.id} disabled={saving} onClick={() => handleBook(m)} className="w-full flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-green-500 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all text-left group disabled:opacity-60">
                                         <div className="w-12 h-12 bg-slate-100 dark:bg-slate-700 rounded-xl flex items-center justify-center text-2xl shrink-0 overflow-hidden group-hover:scale-105 transition-transform">
                                             <img
                                                 src={m.img || EQUIPMENT_PLACEHOLDER_IMG}
@@ -829,27 +855,6 @@ const TractorBooking = () => {
                             </div>
                         </div>
 
-                        {/* Demo Fast-Track Simulation Controls */}
-                        <div className="p-3 bg-slate-100/70 dark:bg-slate-800/40 rounded-2xl mb-4 border border-dashed border-slate-200 dark:border-slate-700 text-center">
-                            <p className="text-[10px] font-bold text-slate-500 mb-2">
-                                ⚡ Demo Fast-Track (Provider portal action simulator):
-                            </p>
-                            <div className="flex gap-2">
-                                <button
-                                    onClick={() => handleSimulateProviderResponse('ACCEPTED')}
-                                    className="flex-1 py-1.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black transition-all shadow-sm flex items-center justify-center gap-1"
-                                >
-                                    ✓ {l.simulateAccept}
-                                </button>
-                                <button
-                                    onClick={() => handleSimulateProviderResponse('REJECTED')}
-                                    className="flex-1 py-1.5 px-3 bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1"
-                                >
-                                    ✕ {l.simulateReject}
-                                </button>
-                            </div>
-                        </div>
-
                         {/* Dynamic Action Button depending on status */}
                         {bookingStatus === 'ACCEPTED' && (
                             <button
@@ -902,8 +907,8 @@ const TractorBooking = () => {
                             <p className="text-[8px] text-slate-400 mt-1 italic">*Final cost based on actual time taken</p>
                         </div>
                         <div className="space-y-2">
-                            <button onClick={() => handlePay('cash')} className="w-full flex items-center gap-3 p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border hover:border-green-500 transition-all text-left"><div className="w-10 h-10 rounded-full bg-green-100 dark:bg-green-900/40 flex items-center justify-center text-green-600 font-black">₹</div><div className="text-left"><p className="text-xs font-black">{l.cashUPI}</p><p className="text-[9px] text-slate-500">Pay directly after service</p></div></button>
-                            <button onClick={() => handlePay('credit')} className="w-full flex items-center gap-3 p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border hover:border-amber-500 transition-all text-left"><div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/40 flex items-center justify-center"><ShieldCheck className="w-5 h-5 text-amber-600" /></div><div className="text-left"><p className="text-xs font-black">{l.kisanCredit}</p><p className="text-[9px] text-slate-500">{l.payLaterDesc}</p></div></button>
+                            <button disabled={saving} onClick={() => handlePay('cash')} className="w-full flex items-center gap-3 p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border hover:border-green-500 transition-all text-left disabled:opacity-60"><div className="w-10 h-10 rounded-full bg-green-100 dark:bg-green-900/40 flex items-center justify-center text-green-600 font-black">₹</div><div className="text-left"><p className="text-xs font-black">{l.cashUPI}</p><p className="text-[9px] text-slate-500">Pay directly after service</p></div></button>
+                            <button disabled={saving} onClick={() => handlePay('credit')} className="w-full flex items-center gap-3 p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border hover:border-amber-500 transition-all text-left disabled:opacity-60"><div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/40 flex items-center justify-center"><ShieldCheck className="w-5 h-5 text-amber-600" /></div><div className="text-left"><p className="text-xs font-black">{l.kisanCredit}</p><p className="text-[9px] text-slate-500">{l.payLaterDesc}</p></div></button>
                         </div>
                     </SlidePanel>
                 )}
@@ -976,10 +981,7 @@ const TractorBooking = () => {
                         </div>
 
                         <p className="text-[10px] text-slate-400 font-bold mb-3 px-1 text-center italic">{l.startWorkPrompt}</p>
-                        <button onClick={() => {
-                            if (activeBookingId) updateBookingStatus(activeBookingId, 'IN PROGRESS');
-                            setStage('inprogress');
-                        }} className="w-full py-3.5 bg-green-500 text-white rounded-2xl font-black text-sm shadow-xl hover:bg-green-600 transition-all">{l.startWorkBtn}</button>
+                        <button disabled={saving} onClick={handleStartWork} className="w-full py-3.5 bg-green-500 text-white rounded-2xl font-black text-sm shadow-xl hover:bg-green-600 transition-all disabled:opacity-60">{saving ? 'Starting...' : l.startWorkBtn}</button>
 
                         {/* Call Feedback Modal Layer */}
                         <AnimatePresence>
@@ -1027,7 +1029,7 @@ const TractorBooking = () => {
                         <div className="mb-5"><div className="flex justify-between mb-2"><span className="text-[10px] font-black">{l.workProgress}: {workProgress}%</span><span className="text-[10px] font-bold text-orange-500">~20 {l.minsLeft}</span></div>
                             <div className="h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden"><motion.div className="h-full bg-green-500" animate={{ width: `${workProgress}%` }} /></div></div>
                         <p className="text-[10px] text-slate-400 font-bold mb-3 px-1 text-center italic">{l.finishWorkPrompt}</p>
-                        <button onClick={handleFinishWork} className="w-full py-3.5 bg-green-500 text-white rounded-2xl font-black text-sm">{l.finishWorkBtn}</button>
+                        <button disabled={saving} onClick={handleFinishWork} className="w-full py-3.5 bg-green-500 text-white rounded-2xl font-black text-sm disabled:opacity-60">{saving ? 'Completing...' : l.finishWorkBtn}</button>
                     </SlidePanel>
                 )}
 
