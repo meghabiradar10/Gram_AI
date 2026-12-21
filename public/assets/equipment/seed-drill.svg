@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400" role="img" aria-label="Auto Seed Drill">
+  <defs>
+    <linearGradient id="sky-drill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#f0fdf4"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="400" fill="url(#sky-drill)"/>
+  <rect x="0" y="302" width="600" height="98" fill="#78350f"/>
+  <rect x="0" y="294" width="600" height="14" fill="#65a30d"/>
+  <!-- Seed Drill Frame & Hopper -->
+  <rect x="135" y="138" width="330" height="68" rx="12" fill="#16a34a"/>
+  <rect x="150" y="150" width="300" height="18" rx="6" fill="#15803d"/>
+  <!-- Hitch -->
+  <path d="M90 198h48v16H90z" fill="#334155"/>
+  <circle cx="92" cy="206" r="10" fill="#475569"/>
+  <!-- Seed tubes & tines -->
+  <g stroke="#334155" stroke-width="10" stroke-linecap="round">
+    <line x1="175" y1="206" x2="165" y2="294"/>
+    <line x1="238" y1="206" x2="228" y2="294"/>
+    <line x1="300" y1="206" x2="290" y2="294"/>
+    <line x1="362" y1="206" x2="352" y2="294"/>
+    <line x1="425" y1="206" x2="415" y2="294"/>
+  </g>
+  <!-- Seeds falling -->
+  <g fill="#fde047">
+    <circle cx="163" cy="316" r="4"/>
+    <circle cx="226" cy="316" r="4"/>
+    <circle cx="288" cy="316" r="4"/>
+    <circle cx="350" cy="316" r="4"/>
+    <circle cx="413" cy="316" r="4"/>
+  </g>
+  <!-- Side support wheels -->
+  <circle cx="145" cy="264" r="36" fill="#1e293b"/>
+  <circle cx="145" cy="264" r="18" fill="#e2e8f0"/>
+  <circle cx="455" cy="264" r="36" fill="#1e293b"/>
+  <circle cx="455" cy="264" r="18" fill="#e2e8f0"/>
+</svg>

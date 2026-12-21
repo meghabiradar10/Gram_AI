@@ -39,6 +39,8 @@ import {
     toggleEquipmentAvailability,
     deleteEquipment,
     addSampleFleet,
+    calculateAverageRating,
+    EQUIPMENT_PLACEHOLDER_IMG,
     PRESET_IMAGES
 } from '../services/equipmentService';
 import GpsMap from '../components/common/GpsMap';
@@ -118,9 +120,7 @@ const ProviderHub = () => {
     }, [bookingsList]);
 
     const avgRating = useMemo(() => {
-        if (equipments.length === 0) return '4.8';
-        const sum = equipments.reduce((acc, eq) => acc + (eq.rating || 4.8), 0);
-        return (sum / equipments.length).toFixed(1);
+        return calculateAverageRating(equipments);
     }, [equipments]);
 
     // Handle Add / Edit
@@ -437,8 +437,12 @@ const ProviderHub = () => {
                                     {/* Equipment Image & Badge */}
                                     <div className="relative h-48 w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                                         <img
-                                            src={eq.img || PRESET_IMAGES[0].url}
+                                            src={eq.img || EQUIPMENT_PLACEHOLDER_IMG}
                                             alt={eq.name}
+                                            onError={(e) => {
+                                                e.currentTarget.onerror = null;
+                                                e.currentTarget.src = EQUIPMENT_PLACEHOLDER_IMG;
+                                            }}
                                             className="w-full h-full object-cover transition-transform duration-500 hover:scale-105"
                                         />
                                         <div className="absolute top-4 left-4">
@@ -885,7 +889,15 @@ const ProviderHub = () => {
                                                         : 'border-transparent opacity-70 hover:opacity-100'
                                                 }`}
                                             >
-                                                <img src={imgItem.url} alt={imgItem.label} className="w-full h-full object-cover" />
+                                                <img
+                                                    src={imgItem.url}
+                                                    alt={imgItem.label}
+                                                    onError={(e) => {
+                                                        e.currentTarget.onerror = null;
+                                                        e.currentTarget.src = EQUIPMENT_PLACEHOLDER_IMG;
+                                                    }}
+                                                    className="w-full h-full object-cover"
+                                                />
                                             </button>
                                         ))}
                                     </div>

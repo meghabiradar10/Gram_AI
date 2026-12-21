@@ -31,7 +31,10 @@ import { Line, Bar, Doughnut } from 'react-chartjs-2';
 import { useAuth } from '../context/AuthContext';
 import { bookings } from '../data/mockDB';
 import { getBookingsByProvider, updateBookingStatus } from '../data/platformStore';
-import { subscribeProviderEquipments } from '../services/equipmentService';
+import {
+    subscribeProviderEquipments,
+    calculateAverageRating
+} from '../services/equipmentService';
 import Skeleton from '../components/common/Skeleton';
 import GpsMap from '../components/common/GpsMap';
 
@@ -51,12 +54,20 @@ ChartJS.register(
 );
 
 const CountUp = ({ value }) => {
+    const shouldSkipAnimation = typeof value === 'string' && /[./]/.test(value);
     const [count, setCount] = useState(0);
-    const numericValue = typeof value === 'string' ? parseInt(value.replace(/[^0-9]/g, '')) : value;
-    const prefix = typeof value === 'string' ? (value.match(/^[^0-9]*/) ? value.match(/^[^0-9]*/)[0] : '') : '';
-    const suffix = typeof value === 'string' ? (value.match(/[a-zA-Z%]*$/) ? value.match(/[a-zA-Z%]*$/)[0] : '') : '';
+    const numericValue = !shouldSkipAnimation && typeof value === 'string'
+        ? (parseInt(value.replace(/[^0-9]/g, ''), 10) || 0)
+        : (typeof value === 'number' ? value : 0);
+    const prefix = !shouldSkipAnimation && typeof value === 'string'
+        ? (value.match(/^[^0-9]*/) ? value.match(/^[^0-9]*/)[0] : '')
+        : '';
+    const suffix = !shouldSkipAnimation && typeof value === 'string'
+        ? (value.match(/[a-zA-Z%]*$/) ? value.match(/[a-zA-Z%]*$/)[0] : '')
+        : '';
 
     useEffect(() => {
+        if (shouldSkipAnimation) return;
         let start = 0;
         const duration = 2000;
         const increment = numericValue / (duration / 16);
@@ -70,7 +81,11 @@ const CountUp = ({ value }) => {
             }
         }, 16);
         return () => clearInterval(timer);
-    }, [numericValue]);
+    }, [numericValue, shouldSkipAnimation]);
+
+    if (shouldSkipAnimation) {
+        return <span>{value}</span>;
+    }
 
     return <span>{prefix}{count.toLocaleString()}{suffix}</span>;
 };
@@ -315,37 +330,31 @@ const ProviderDash = ({ user, loading, navigate }) => {
 
     const activeUnitsCount = providerEquipments.filter(e => e.availability).length;
 
-    const avgFleetRating = providerEquipments.length > 0
-        ? (providerEquipments.reduce((acc, e) => acc + (e.rating || 4.8), 0) / providerEquipments.length).toFixed(1)
-        : '4.8';
+    const avgFleetRating = calculateAverageRating(providerEquipments);
 
     const stats = [
         {
             title: 'Total Revenue',
             value: `₹${totalRevenue.toLocaleString()}`,
             icon: CreditCard,
-            trend: 15.2,
             color: 'bg-green-600'
         },
         {
             title: 'Pending Jobs',
             value: String(pendingJobsCount).padStart(2, '0'),
             icon: Clock,
-            trend: 1.2,
             color: 'bg-amber-600'
         },
         {
             title: 'Fleet Rating',
             value: `${avgFleetRating}/5`,
             icon: Star,
-            trend: 0.4,
             color: 'bg-blue-600'
         },
         {
             title: 'Active Units',
             value: String(activeUnitsCount).padStart(2, '0'),
             icon: Tractor,
-            trend: 5.1,
             color: 'bg-primary-600'
         },
     ];

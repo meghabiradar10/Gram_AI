@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400" role="img" aria-label="Agricultural Tractor">
+  <defs>
+    <linearGradient id="sky-tractor" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#dcfce7"/>
+      <stop offset="100%" stop-color="#f0fdf4"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="400" fill="url(#sky-tractor)"/>
+  <circle cx="490" cy="82" r="36" fill="#fde047" opacity="0.85"/>
+  <rect x="0" y="298" width="600" height="102" fill="#166534"/>
+  <rect x="0" y="298" width="600" height="14" fill="#22c55e"/>
+  <!-- Tractor body -->
+  <path d="M185 190h110v-58h-78c-12 0-22 8-25 20z" fill="#15803d"/>
+  <rect x="208" y="146" width="68" height="40" rx="6" fill="#bae6fd"/>
+  <rect x="172" y="190" width="215" height="62" rx="12" fill="#dc2626"/>
+  <rect x="285" y="198" width="90" height="22" rx="5" fill="#991b1b"/>
+  <!-- Exhaust -->
+  <rect x="342" y="146" width="12" height="46" rx="4" fill="#334155"/>
+  <path d="M342 146c-4-12 10-16 14-10" fill="none" stroke="#334155" stroke-width="6" stroke-linecap="round"/>
+  <!-- Headlight -->
+  <circle cx="386" cy="212" r="8" fill="#fef08a"/>
+  <!-- Rear Wheel -->
+  <circle cx="222" cy="272" r="54" fill="#1e293b"/>
+  <circle cx="222" cy="272" r="32" fill="#f8fafc"/>
+  <circle cx="222" cy="272" r="14" fill="#dc2626"/>
+  <!-- Front Wheel -->
+  <circle cx="364" cy="288" r="34" fill="#1e293b"/>
+  <circle cx="364" cy="288" r="18" fill="#f8fafc"/>
+  <circle cx="364" cy="288" r="8" fill="#dc2626"/>
+</svg>

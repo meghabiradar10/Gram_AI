@@ -14,12 +14,35 @@ import { db } from '../firebase';
 
 const EQUIPMENTS_COLLECTION = 'equipments';
 
+export const EQUIPMENT_PLACEHOLDER_IMG = '/assets/equipment/placeholder.svg';
+
 export const PRESET_IMAGES = [
-    { label: 'Mahindra Tractor', url: 'https://images.unsplash.com/photo-1594487730598-a6691c29e1eb?auto=format&fit=crop&q=80&w=600' },
-    { label: 'Rotavator / Tiller', url: 'https://images.unsplash.com/photo-1592982537447-7440770cbfc9?auto=format&fit=crop&q=80&w=600' },
-    { label: 'Combine Harvester', url: 'https://images.unsplash.com/photo-1589923188900-85dae523342b?auto=format&fit=crop&q=80&w=600' },
-    { label: 'Field Leveller', url: 'https://images.unsplash.com/photo-1543466835-00a7907e9de1?auto=format&fit=crop&q=80&w=600' },
+    { label: 'Mahindra Tractor', url: '/assets/equipment/tractor.svg' },
+    { label: 'Auto Seed Drill', url: '/assets/equipment/seed-drill.svg' },
+    { label: 'Combine Harvester', url: '/assets/equipment/harvester.svg' },
+    { label: 'Field Leveller', url: '/assets/equipment/leveller.svg' },
 ];
+
+/**
+ * Computes average of valid numeric equipment ratings to 1 decimal place.
+ * Returns '0.0' when there are no machines or no numeric ratings.
+ */
+export const calculateAverageRating = (equipments) => {
+    if (!Array.isArray(equipments) || equipments.length === 0) return '0.0';
+    let sum = 0;
+    let count = 0;
+    for (const item of equipments) {
+        const raw = item?.rating;
+        if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') continue;
+        const numeric = Number(raw);
+        if (Number.isFinite(numeric)) {
+            sum += numeric;
+            count += 1;
+        }
+    }
+    if (count === 0) return '0.0';
+    return (sum / count).toFixed(1);
+};
 
 const EDITABLE_FIELDS = [
     'name',
@@ -139,7 +162,7 @@ const buildEquipmentPayload = (owner, data) => {
         rating: typeof data.rating === 'number' ? data.rating : 4.8,
         reviewsCount: typeof data.reviewsCount === 'number' ? data.reviewsCount : 0,
         description: String(data.description || '').trim().slice(0, 500),
-        img: String(data.img || PRESET_IMAGES[0].url),
+        img: String(data.img || EQUIPMENT_PLACEHOLDER_IMG),
         createdAt: serverTimestamp()
     };
 };

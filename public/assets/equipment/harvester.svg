@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400" role="img" aria-label="Combine Harvester">
+  <defs>
+    <linearGradient id="sky-harvest" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fef3c7"/>
+      <stop offset="100%" stop-color="#fffbeb"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="400" fill="url(#sky-harvest)"/>
+  <rect x="0" y="300" width="600" height="100" fill="#a16207"/>
+  <rect x="0" y="290" width="600" height="14" fill="#eab308"/>
+  <!-- Unloading auger -->
+  <path d="M195 162l-95-36 8-18 102 36z" fill="#334155"/>
+  <!-- Main harvester body -->
+  <rect x="160" y="150" width="245" height="112" rx="16" fill="#16a34a"/>
+  <rect x="175" y="165" width="135" height="42" rx="8" fill="#15803d"/>
+  <!-- Cab -->
+  <path d="M335 150h70l14 48h-84z" fill="#f8fafc"/>
+  <path d="M344 158h53l10 34h-63z" fill="#7dd3fc"/>
+  <!-- Cutter header & reel -->
+  <rect x="405" y="232" width="108" height="40" rx="8" fill="#dc2626"/>
+  <circle cx="485" cy="242" r="32" fill="none" stroke="#eab308" stroke-width="6"/>
+  <line x1="453" y1="242" x2="517" y2="242" stroke="#eab308" stroke-width="5"/>
+  <line x1="485" y1="210" x2="485" y2="274" stroke="#eab308" stroke-width="5"/>
+  <!-- Drive Wheel -->
+  <circle cx="348" cy="276" r="46" fill="#1e293b"/>
+  <circle cx="348" cy="276" r="24" fill="#f8fafc"/>
+  <circle cx="348" cy="276" r="10" fill="#16a34a"/>
+  <!-- Rear Steering Wheel -->
+  <circle cx="195" cy="288" r="30" fill="#1e293b"/>
+  <circle cx="195" cy="288" r="15" fill="#f8fafc"/>
+</svg>

@@ -19,7 +19,8 @@ import {
 } from '../data/platformStore';
 import {
     subscribeAvailableEquipments,
-    mapEquipmentCategoryToGroup
+    mapEquipmentCategoryToGroup,
+    EQUIPMENT_PLACEHOLDER_IMG
 } from '../services/equipmentService';
 import GpsMap from '../components/common/GpsMap';
 import LocationSearch from '../components/common/LocationSearch';
@@ -659,11 +660,15 @@ const TractorBooking = () => {
                                 categoryMachines.map(m => (
                                     <button key={m.id} onClick={() => handleBook(m)} className="w-full flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-green-500 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all text-left group">
                                         <div className="w-12 h-12 bg-slate-100 dark:bg-slate-700 rounded-xl flex items-center justify-center text-2xl shrink-0 overflow-hidden group-hover:scale-105 transition-transform">
-                                            {m.img ? (
-                                                <img src={m.img} alt={getVal(m.name)} className="w-full h-full object-cover" />
-                                            ) : (
-                                                '🚜'
-                                            )}
+                                            <img
+                                                src={m.img || EQUIPMENT_PLACEHOLDER_IMG}
+                                                alt={getVal(m.name)}
+                                                onError={(e) => {
+                                                    e.currentTarget.onerror = null;
+                                                    e.currentTarget.src = EQUIPMENT_PLACEHOLDER_IMG;
+                                                }}
+                                                className="w-full h-full object-cover"
+                                            />
                                         </div>
                                         <div className="flex-1 min-w-0">
                                             <div className="flex items-center gap-2 mb-0.5 overflow-hidden">
