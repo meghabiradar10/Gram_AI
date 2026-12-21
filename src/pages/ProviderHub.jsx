@@ -27,7 +27,6 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useAuth } from '../context/AuthContext';
-import { useWallet } from '../context/WalletContext';
 import {
     subscribeProviderBookings,
     updateBookingStatus,
@@ -50,7 +49,6 @@ import GpsMap from '../components/common/GpsMap';
 
 const ProviderHub = () => {
     const { user } = useAuth();
-    const { refreshWallet } = useWallet();
 
     const providerId = user?.id;
 
@@ -257,18 +255,23 @@ const ProviderHub = () => {
     const handleUpdateBookingStatus = async (bookingId, newStatus, bookingObj) => {
         if (saving) return;
         const normalizedTarget = normalizeBookingStatus(newStatus);
+        if (normalizedTarget === 'COMPLETED' && bookingObj?.paymentMode === 'wallet') {
+            toast.info('Farmer completes wallet-paid bookings directly upon work finish.');
+            return;
+        }
         setSaving(true);
         try {
             if (normalizedTarget === 'COMPLETED') {
+                const mode = bookingObj?.paymentMode === 'credit' ? 'credit' : 'cash';
+                const payStatus = mode === 'credit' ? 'Credit / Pay Later' : 'Pay on Delivery';
                 await completeBooking(bookingId, {
-                    paymentStatus: 'Paid',
-                    paymentMode: bookingObj?.paymentMode ?? 'cash'
+                    paymentStatus: payStatus,
+                    paymentMode: mode
                 });
             } else {
                 await updateBookingStatus(bookingId, normalizedTarget);
             }
             toast.success(`Booking status changed to: ${getBookingStatusLabel(normalizedTarget)}`);
-            refreshWallet();
             if (selectedBookingDetails?.id === bookingId) {
                 setSelectedBookingDetails(prev => prev ? { ...prev, status: normalizedTarget } : null);
             }

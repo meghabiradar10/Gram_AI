@@ -68,37 +68,52 @@ const Wallet = () => {
         });
     }, [transactions, searchQuery, typeFilter]);
 
-    const handleAddMoney = () => {
-        if (!amount || isNaN(Number(amount)) || Number(amount) <= 0) {
+    const handleAddMoney = async () => {
+        if (isProcessing) return;
+        const numAmount = Number(amount);
+        if (!amount || Number.isNaN(numAmount) || numAmount <= 0) {
             return toast.error('Enter valid amount');
         }
+        if (numAmount > 10000) {
+            return toast.error('Maximum top-up limit is ₹10,000 per transaction');
+        }
+
+        setIsProcessing(true);
         setPaymentStep(2);
-        setTimeout(() => {
-            setIsProcessing(true);
-            setTimeout(() => {
-                const title = isProvider ? 'Wallet Deposit' : 'Wallet Refill (Demo Payment)';
-                addFunds(Number(amount), title);
+        try {
+            const title = isProvider ? 'Wallet Deposit' : 'Wallet Refill (Demo Payment)';
+            const success = await addFunds(numAmount, title);
+            if (success) {
                 setTxId(createTxId());
                 setPaymentStep(3);
-                setIsProcessing(false);
-            }, 1800);
-        }, 800);
+            } else {
+                setPaymentStep(1);
+            }
+        } finally {
+            setIsProcessing(false);
+        }
     };
 
-    const handleExecutePayout = (e) => {
+    const handleExecutePayout = async (e) => {
         e.preventDefault();
+        if (isProcessing) return;
         const amt = Number(payoutAmount);
-        if (!amt || isNaN(amt) || amt <= 0) {
+        if (!amt || Number.isNaN(amt) || amt <= 0) {
             return toast.error("Enter a valid payout amount");
         }
         if (amt > balance) {
             return toast.error("Requested amount exceeds available balance");
         }
 
-        const success = requestPayout(amt, bankAccount);
-        if (success) {
-            setShowPayoutModal(false);
-            setPayoutAmount('');
+        setIsProcessing(true);
+        try {
+            const success = await requestPayout(amt, bankAccount);
+            if (success) {
+                setShowPayoutModal(false);
+                setPayoutAmount('');
+            }
+        } finally {
+            setIsProcessing(false);
         }
     };
 
@@ -120,7 +135,7 @@ const Wallet = () => {
             doc.setFont('helvetica', 'normal');
             doc.text(`Receipt ID: ${tx.id}`, 20, 50);
             doc.text(`User: ${user?.name || 'GramAI User'} (${user?.role?.toUpperCase() || 'FARMER'})`, 20, 58);
-            doc.text(`Date: ${new Date(tx.date).toLocaleString()}`, 20, 66);
+            doc.text(`Date: ${new Date(tx.createdAt || tx.date).toLocaleString()}`, 20, 66);
             doc.text(`Transaction Type: ${tx.type?.toUpperCase()}`, 20, 74);
             doc.text(`Description: ${tx.title}`, 20, 82);
 
@@ -338,7 +353,7 @@ const Wallet = () => {
                                                 {tx.title}
                                             </h5>
                                             <p className="text-xs text-slate-500 mt-0.5">
-                                                {new Date(tx.date).toLocaleDateString()} • Ref #{tx.id}
+                                                {new Date(tx.createdAt || tx.date).toLocaleDateString()} • Ref #{tx.id}
                                                 {tx.category ? ` • ${tx.category}` : ''}
                                             </p>
                                         </div>
@@ -435,10 +450,11 @@ const Wallet = () => {
                                         </div>
                                         <button
                                             type="button"
+                                            disabled={isProcessing}
                                             onClick={handleAddMoney}
-                                            className="btn-primary w-full py-4 text-lg"
+                                            className="btn-primary w-full py-4 text-lg disabled:opacity-60"
                                         >
-                                            Proceed to Pay
+                                            {isProcessing ? 'Processing...' : 'Proceed to Pay'}
                                         </button>
                                     </div>
                                 )}
@@ -569,9 +585,10 @@ const Wallet = () => {
 
                                 <button
                                     type="submit"
-                                    className="btn-primary w-full py-4 text-base font-bold flex items-center justify-center gap-2"
+                                    disabled={isProcessing}
+                                    className="btn-primary w-full py-4 text-base font-bold flex items-center justify-center gap-2 disabled:opacity-60"
                                 >
-                                    Confirm Payout <ArrowRight className="w-5 h-5" />
+                                    {isProcessing ? 'Processing...' : 'Confirm Payout'} <ArrowRight className="w-5 h-5" />
                                 </button>
                             </form>
                         </motion.div>

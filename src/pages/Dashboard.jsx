@@ -366,12 +366,18 @@ const ProviderDash = ({ user, loading, navigate }) => {
     const handleQuickStatus = async (bookingId, status, bookingObj) => {
         if (updatingBooking) return;
         const normalizedTarget = normalizeBookingStatus(status);
+        if (normalizedTarget === 'COMPLETED' && bookingObj?.paymentMode === 'wallet') {
+            toast.info('Farmer completes wallet-paid bookings directly upon work finish.');
+            return;
+        }
         setUpdatingBooking(true);
         try {
             if (normalizedTarget === 'COMPLETED') {
+                const mode = bookingObj?.paymentMode === 'credit' ? 'credit' : 'cash';
+                const payStatus = mode === 'credit' ? 'Credit / Pay Later' : 'Pay on Delivery';
                 await completeBooking(bookingId, {
-                    paymentStatus: 'Paid',
-                    paymentMode: bookingObj?.paymentMode ?? 'cash'
+                    paymentStatus: payStatus,
+                    paymentMode: mode
                 });
             } else {
                 await updateBookingStatus(bookingId, normalizedTarget);

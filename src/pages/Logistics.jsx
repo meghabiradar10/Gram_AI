@@ -232,23 +232,24 @@ const Logistics = () => {
 
     const { spendFunds } = useWallet();
 
-    const handleConfirmBooking = () => {
+    const handleConfirmBooking = async () => {
+        if (isCalculating) return;
         if (!selectedVehicle) {
             toast.warning("Please select a vehicle first!");
             return;
         }
 
         const total = Math.round(realDistance * parseFloat(selectedVehicle.price.replace(/[₹/km]/g, '')));
-        const success = spendFunds(total, `Logistics: ${originName} to ${destinationName}`);
-        
-        if (!success) return; // Stop if insufficient funds
-
         setIsCalculating(true);
-        setTimeout(() => {
-            setIsCalculating(false);
+        try {
+            const success = await spendFunds(total, `Logistics: ${originName} to ${destinationName}`, 'logistics');
+            if (!success) return; // Stop if insufficient funds or error
+
             setIsBooked(true);
             toast.success("Booking Confirmed & Paid via Wallet!");
-        }, 2000);
+        } finally {
+            setIsCalculating(false);
+        }
     };
 
     // Animation for truck moving on map (mock)

@@ -5,14 +5,11 @@ import {
     Settings, ShieldCheck, ArrowRight, Phone,
     FileText, Download, User, Sprout, Truck, Scissors, AlertTriangle,
     MessageSquare, Loader2, Zap, Timer, Signal, Users, ChevronRight,
-    PhoneOff, ThumbsUp, ThumbsDown
+    PhoneOff, ThumbsUp, ThumbsDown, Wallet as WalletIcon
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useWallet } from '../context/WalletContext';
 import { useAuth } from '../context/AuthContext';
-import {
-    addWalletCredit
-} from '../data/platformStore';
 import {
     createBooking,
     subscribeBooking,
@@ -51,7 +48,7 @@ const t_ui = {
         useGPS: 'Use Current GPS', villagePlaceholder: 'Enter village name', plotPlaceholder: 'Plot number / Landmark',
         groupBooking: 'Small Land Group Booking (-20%)', groupHelp: 'Book with neighbors to save fuel costs',
         selectService: 'Select Service', chooseNearby: 'Choose nearby machinery', paymentMethod: 'Payment Method',
-        cashUPI: 'Cash / UPI', kisanCredit: 'Kisan Credit / Pay Later', payLaterDesc: 'Pay after harvest (0% interest)',
+        walletPay: 'Pay from Wallet', cashUPI: 'Cash / UPI', kisanCredit: 'Kisan Credit / Pay Later', payLaterDesc: 'Pay after harvest (0% interest)',
         total: 'Total', finding: 'Finding Nearest Providers...', matching: 'Connecting with closest operator',
         arriving: 'Tractor is Arriving!', eta: 'ETA', dist: 'Distance', complete: 'Service Completed!',
         download: 'Download Receipt', bookNew: 'Book New Service', report: 'Report Issue',
@@ -91,7 +88,7 @@ const t_ui = {
         useGPS: 'चालू जीपीएस वापरा', villagePlaceholder: 'गावाचे नाव टाका', plotPlaceholder: 'प्लॉट नंबर / लँडमार्क',
         groupBooking: 'लहान जमीन गट बुकिंग (-२०%)', groupHelp: 'इंधन खर्च वाचवण्यासाठी शेजाऱ्यांसोबत बुक करा',
         selectService: 'सेवा निवडा', chooseNearby: 'जवळपासची मशिनरी निवडा', paymentMethod: 'पेमेंट पद्धत',
-        cashUPI: 'कॅश / UPI', kisanCredit: 'किसान क्रेडिट / नंतर पैसे द्या', payLaterDesc: 'कापणीनंतर पैसे द्या (०% व्याज)',
+        walletPay: 'वॉलेटमधून भरा', cashUPI: 'कॅश / UPI', kisanCredit: 'किसान क्रेडिट / नंतर पैसे द्या', payLaterDesc: 'कापणीनंतर पैसे द्या (०% व्याज)',
         total: 'एकूण', finding: 'जवळपासचे पुरवठादार शोधत आहे...', matching: 'जवळच्या ऑपरेटरशी जोडत आहे',
         arriving: 'ट्रॅक्टर येत आहे!', eta: 'वेळ', dist: 'अंतर', complete: 'सेवा पूर्ण झाली!',
         download: 'पावती डाउनलोड करा', bookNew: 'नवीन सेवा बुक करा', report: 'तक्रार नोंदवा',
@@ -164,7 +161,7 @@ const TractorBooking = () => {
     const [isGroup, setIsGroup] = useState(false);
     const [selectedCat, setSelectedCat] = useState(null);
     const [selectedMachine, setSelectedMachine] = useState(null);
-    const [paymentMode, setPaymentMode] = useState('cash');
+    const [paymentMode, setPaymentMode] = useState('wallet');
     const [workProgress, setWorkProgress] = useState(0);
     const [userRating, setUserRating] = useState(0);
     const [locating, setLocating] = useState(false);
@@ -175,6 +172,7 @@ const TractorBooking = () => {
 
     const { user } = useAuth();
     const [activeBookingId, setActiveBookingId] = useState(null);
+    const [activeBooking, setActiveBooking] = useState(null);
     const [bookingStatus, setBookingStatus] = useState('PENDING');
     const [saving, setSaving] = useState(false);
     const bookingStatusRef = useRef('PENDING');
@@ -303,7 +301,7 @@ const TractorBooking = () => {
         toast.success("Tractor Receipt Downloaded!");
     };
 
-    const { spendFunds } = useWallet();
+    const { balance, payForRental } = useWallet();
 
     const handleFinishWork = async () => {
         if (saving || !activeBookingId) return;
@@ -312,32 +310,23 @@ const TractorBooking = () => {
 
         setSaving(true);
         try {
-            // 1. Debit Farmer Wallet (stop before completing booking if payment fails)
-            const paid = spendFunds(finalTotal, `Tractor Service: ${village || 'Kothrud'} (${machineTitle})`, {
-                bookingId: activeBookingId,
-                equipmentId: selectedMachine?.id || 'rotavator'
-            });
-            if (!paid) {
-                toast.error('Payment failed due to insufficient wallet balance. Booking was not completed.');
-                return;
-            }
-
-            // 2. Finalize Booking in Firestore (do not overwrite immutable amount or hours)
-            if (bookingStatusRef.current !== 'COMPLETED') {
-                await completeBooking(activeBookingId, {
-                    paymentStatus: 'Paid',
-                    paymentMode
-                });
-            }
-
-            // 3. Credit target provider's Wallet (localStorage for now)
-            if (targetProviderId) {
-                addWalletCredit(targetProviderId, finalTotal, `Rental Payment: ${machineTitle} (Farmer: ${user?.name || 'Farmer'})`, {
-                    bookingId: activeBookingId,
-                    equipmentId: selectedMachine?.id || 'eq_p1_1',
+            if (paymentMode === 'wallet') {
+                // Atomic transaction: debit farmer, credit provider, write rental_<bookingId> txs, complete booking
+                const paid = await payForRental({
                     farmerId: user?.id,
-                    category: 'Equipment Rental'
+                    providerId: targetProviderId,
+                    bookingId: activeBookingId,
+                    title: `Tractor Rental: ${machineTitle}`
                 });
+                if (!paid) return;
+            } else {
+                const payStatusDesc = paymentMode === 'cash' ? 'Pay on Delivery' : 'Credit / Pay Later';
+                if (bookingStatusRef.current !== 'COMPLETED') {
+                    await completeBooking(activeBookingId, {
+                        paymentStatus: payStatusDesc,
+                        paymentMode
+                    });
+                }
             }
 
             setStage('completed');
@@ -371,7 +360,9 @@ const TractorBooking = () => {
         const unsubscribe = subscribeBooking(
             activeBookingId,
             (curr) => {
-                if (!curr?.status) return;
+                if (!curr) return;
+                setActiveBooking(curr);
+                if (!curr.status) return;
                 const norm = curr.status;
                 if (norm !== bookingStatusRef.current) {
                     bookingStatusRef.current = norm;
@@ -475,6 +466,7 @@ const TractorBooking = () => {
             });
 
             setSelectedMachine(machine);
+            setActiveBooking(created);
             setActiveBookingId(created.id);
             bookingStatusRef.current = 'PENDING';
             setBookingStatus('PENDING');
@@ -491,7 +483,11 @@ const TractorBooking = () => {
     // 6. Payment method confirmation (appears only after provider acceptance)
     const handlePay = async (mode) => {
         if (saving || !activeBookingId) return;
-        const payStatusDesc = mode === 'cash' ? 'Pay on Delivery' : 'Credit / Pay Later';
+        const payStatusDesc = mode === 'wallet'
+            ? 'Pay via Wallet'
+            : mode === 'cash'
+            ? 'Pay on Delivery'
+            : 'Credit / Pay Later';
 
         setSaving(true);
         try {
@@ -537,21 +533,21 @@ const TractorBooking = () => {
         setSelectedMachine(null); 
         setWorkProgress(0); 
         setUserRating(0); 
-        setIsGroup(false); 
-        setShowCallFeedback(false); 
+        setIsGroup(false);
+        setPaymentMode('wallet');
+        setShowCallFeedback(false);
         setCallOutcome(null);
+        setActiveBooking(null);
         setActiveBookingId(null);
         setBookingStatus('PENDING');
     };
 
-    // Real-feel logic for hackathon demo
     const hourlyRate = selectedMachine ? (isGroup ? Math.round(selectedMachine.price * 0.8) : selectedMachine.price) : 0;
     const estHours = parseFloat(landSize) * (landUnit === 'acre' ? 1.5 : 0.04); // Rough estimate: 1.5hr per acre
-    const estTotal = Math.round(hourlyRate * estHours);
+    const estTotal = Math.max(hourlyRate > 0 ? 1 : 0, Math.round(hourlyRate * estHours));
 
-    // Final bill simulation (randomly slightly different for realism)
-    const finalHours = (estHours * (0.95 + Math.random() * 0.1)).toFixed(1);
-    const finalTotal = Math.round(hourlyRate * finalHours);
+    const finalHours = activeBooking?.hours ?? (parseFloat(estHours.toFixed(1)) || 2);
+    const finalTotal = activeBooking?.amount ?? estTotal;
 
     return (
         <div className="relative h-[calc(100vh-100px)] w-full overflow-hidden flex flex-col font-sans">
@@ -902,13 +898,20 @@ const TractorBooking = () => {
                         </div>
                         <div className="bg-slate-50 dark:bg-slate-800 rounded-2xl p-4 mb-4 border border-dashed border-slate-300 dark:border-slate-700">
                             <div className="flex justify-between items-center mb-1"><span className="text-[10px] font-bold text-slate-500">{l.rate}</span><span className="text-xs font-black">₹{hourlyRate}/hr</span></div>
-                            <div className="flex justify-between items-center mb-1"><span className="text-[10px] font-bold text-slate-500">{l.estTime}</span><span className="text-xs font-black">{estHours.toFixed(1)} hrs</span></div>
-                            <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-700"><span className="text-xs font-black">{l.estCost}</span><span className="text-xl font-black text-green-600">₹{estTotal}*</span></div>
-                            <p className="text-[8px] text-slate-400 mt-1 italic">*Final cost based on actual time taken</p>
+                            <div className="flex justify-between items-center mb-1"><span className="text-[10px] font-bold text-slate-500">{l.estTime}</span><span className="text-xs font-black">{finalHours} hrs</span></div>
+                            <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-700"><span className="text-xs font-black">{l.total}</span><span className="text-xl font-black text-green-600">₹{finalTotal}</span></div>
                         </div>
                         <div className="space-y-2">
-                            <button disabled={saving} onClick={() => handlePay('cash')} className="w-full flex items-center gap-3 p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border hover:border-green-500 transition-all text-left disabled:opacity-60"><div className="w-10 h-10 rounded-full bg-green-100 dark:bg-green-900/40 flex items-center justify-center text-green-600 font-black">₹</div><div className="text-left"><p className="text-xs font-black">{l.cashUPI}</p><p className="text-[9px] text-slate-500">Pay directly after service</p></div></button>
-                            <button disabled={saving} onClick={() => handlePay('credit')} className="w-full flex items-center gap-3 p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border hover:border-amber-500 transition-all text-left disabled:opacity-60"><div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/40 flex items-center justify-center"><ShieldCheck className="w-5 h-5 text-amber-600" /></div><div className="text-left"><p className="text-xs font-black">{l.kisanCredit}</p><p className="text-[9px] text-slate-500">{l.payLaterDesc}</p></div></button>
+                            <button disabled={saving} onClick={() => handlePay('wallet')} className={`w-full flex items-center gap-3 p-4 rounded-2xl border transition-all text-left disabled:opacity-60 ${paymentMode === 'wallet' ? 'bg-primary-50/70 dark:bg-primary-950/30 border-primary-500' : 'bg-slate-50 dark:bg-slate-800 hover:border-primary-500'}`}>
+                                <div className="w-10 h-10 rounded-full bg-primary-100 dark:bg-primary-900/40 flex items-center justify-center"><WalletIcon className="w-5 h-5 text-primary-600" /></div>
+                                <div className="flex-1 text-left">
+                                    <p className="text-xs font-black">{l.walletPay}</p>
+                                    <p className="text-[9px] text-slate-500">Balance: ₹{balance.toLocaleString()}</p>
+                                </div>
+                                <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-primary-100 text-primary-700">Default</span>
+                            </button>
+                            <button disabled={saving} onClick={() => handlePay('cash')} className={`w-full flex items-center gap-3 p-4 rounded-2xl border transition-all text-left disabled:opacity-60 ${paymentMode === 'cash' ? 'bg-green-50/70 dark:bg-green-950/30 border-green-500' : 'bg-slate-50 dark:bg-slate-800 hover:border-green-500'}`}><div className="w-10 h-10 rounded-full bg-green-100 dark:bg-green-900/40 flex items-center justify-center text-green-600 font-black">₹</div><div className="text-left"><p className="text-xs font-black">{l.cashUPI}</p><p className="text-[9px] text-slate-500">Pay directly after service</p></div></button>
+                            <button disabled={saving} onClick={() => handlePay('credit')} className={`w-full flex items-center gap-3 p-4 rounded-2xl border transition-all text-left disabled:opacity-60 ${paymentMode === 'credit' ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-500' : 'bg-slate-50 dark:bg-slate-800 hover:border-amber-500'}`}><div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/40 flex items-center justify-center"><ShieldCheck className="w-5 h-5 text-amber-600" /></div><div className="text-left"><p className="text-xs font-black">{l.kisanCredit}</p><p className="text-[9px] text-slate-500">{l.payLaterDesc}</p></div></button>
                         </div>
                     </SlidePanel>
                 )}
@@ -972,11 +975,11 @@ const TractorBooking = () => {
                             </div>
                             <div className="flex justify-between text-slate-500 font-medium">
                                 <span>Payment Mode:</span>
-                                <span className="font-bold text-slate-800 dark:text-slate-200">{paymentMode === 'cash' ? l.cashUPI : l.kisanCredit}</span>
+                                <span className="font-bold text-slate-800 dark:text-slate-200">{paymentMode === 'wallet' ? l.walletPay : paymentMode === 'cash' ? l.cashUPI : l.kisanCredit}</span>
                             </div>
                             <div className="flex justify-between text-slate-500 font-medium pt-1 border-t border-slate-200 dark:border-slate-700">
-                                <span>Estimated Charge:</span>
-                                <span className="font-black text-green-600">₹{estTotal}</span>
+                                <span>Total Charge:</span>
+                                <span className="font-black text-green-600">₹{finalTotal}</span>
                             </div>
                         </div>
 

@@ -18,7 +18,7 @@ const AgriMarket = () => {
     const [showCart, setShowCart] = useState(false);
     const [checkoutStep, setCheckoutStep] = useState(0); // 0: Browse, 1: Address, 2: Payment, 3: Success
     const [addressName] = useState('');
-    const [, setIsPlacingOrder] = useState(false);
+    const [isPlacingOrder, setIsPlacingOrder] = useState(false);
     const [orderId, setOrderId] = useState('');
     const [paymentMethod, setPaymentMethod] = useState('wallet');
 
@@ -163,23 +163,26 @@ const AgriMarket = () => {
 
     const filteredProducts = category === 'All' ? products : products.filter(p => p.category === category);
 
-    const handlePlaceOrder = () => {
+    const handlePlaceOrder = async () => {
+        if (isPlacingOrder) return;
         if (paymentMethod === 'wallet' && balance < cartTotal) {
             toast.error(lang === 'mr' ? "वॉलेट बॅलन्स कमी आहे! कृपया पैसे जोडा." : "Low Wallet Balance! Please add funds.");
             return;
         }
 
         setIsPlacingOrder(true);
-        setTimeout(() => {
+        try {
             const id = `AGRI-${Math.floor(Math.random() * 9000000) + 1000000}`;
             if (paymentMethod === 'wallet') {
-                spendFunds(cartTotal, `Order for AgriMarket #${id}`);
+                const ok = await spendFunds(cartTotal, `Order for AgriMarket #${id}`, 'market');
+                if (!ok) return;
             }
             setOrderId(id);
-            setIsPlacingOrder(false);
             setCheckoutStep(3);
             toast.success(t('orderSuccess'));
-        }, 2000);
+        } finally {
+            setIsPlacingOrder(false);
+        }
     };
 
     const generateReceipt = async () => {
@@ -472,7 +475,7 @@ const AgriMarket = () => {
                                                 {paymentMethod === 'cod' && <CheckCircle2 className="text-primary-600" />}
                                             </button>
                                         </div>
-                                        <button onClick={handlePlaceOrder} className="w-full bg-primary-600 text-white py-6 rounded-[2rem] font-black text-2xl shadow-xl">{lang === 'mr' ? "ऑर्डर करा" : "Place Order"}</button>
+                                        <button disabled={isPlacingOrder} onClick={handlePlaceOrder} className="w-full bg-primary-600 text-white py-6 rounded-[2rem] font-black text-2xl shadow-xl disabled:opacity-60">{isPlacingOrder ? (lang === 'mr' ? "प्रक्रिया सुरू..." : "Processing...") : (lang === 'mr' ? "ऑर्डर करा" : "Place Order")}</button>
                                     </div>
                                 )}
 
