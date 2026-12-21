@@ -6,8 +6,9 @@ import {
     deleteUser,
     signOut
 } from 'firebase/auth';
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../firebase';
+import { ensureWallet } from '../services/walletService';
 
 const AuthContext = createContext();
 
@@ -56,6 +57,12 @@ export const AuthProvider = ({ children }) => {
                     setUser(null);
                     await signOut(auth);
                     return;
+                }
+
+                try {
+                    await ensureWallet(firebaseUser.uid);
+                } catch (walletError) {
+                    console.error('Failed to ensure wallet on login:', walletError);
                 }
 
                 setAuthError(null);
@@ -120,13 +127,19 @@ export const AuthProvider = ({ children }) => {
             const credential = await createUserWithEmailAndPassword(auth, email, password);
             createdAuthUser = credential.user;
 
-            await setDoc(doc(db, 'users', createdAuthUser.uid), {
+            const batch = writeBatch(db);
+            batch.set(doc(db, 'users', createdAuthUser.uid), {
                 name,
                 email,
                 phone,
                 role,
                 createdAt: serverTimestamp(),
             });
+            batch.set(doc(db, 'wallets', createdAuthUser.uid), {
+                balance: 0,
+                updatedAt: serverTimestamp(),
+            });
+            await batch.commit();
 
             setAuthError(null);
             setUser({
