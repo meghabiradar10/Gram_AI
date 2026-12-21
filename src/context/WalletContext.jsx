@@ -1,163 +1,178 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect } from 'react';
 import { toast } from 'react-toastify';
 import { useAuth } from './AuthContext';
 import {
-    getUserWallet,
-    addWalletCredit,
-    addWalletDebit,
-    processRentalPayment,
-    saveUserWallet
-} from '../data/platformStore';
+    ensureWallet,
+    subscribeWallet,
+    subscribeTransactions,
+    topUp,
+    spend,
+    payout,
+    payRental
+} from '../services/walletService';
 
 const WalletContext = createContext();
 
+const getWalletErrorMessage = (error, fallback) => {
+    if (error?.message === 'INSUFFICIENT_BALANCE') {
+        return 'Insufficient Wallet Balance!';
+    }
+    if (error?.message === 'PROVIDER_WALLET_MISSING') {
+        return 'Provider wallet not set up yet';
+    }
+    return error?.message || fallback;
+};
+
 export const WalletProvider = ({ children }) => {
     const { user } = useAuth();
-    const activeUserId = user?.id || 'guest';
+    const uid = user?.id || null;
 
-    const [balance, setBalance] = useState(0);
-    const [transactions, setTransactions] = useState([]);
-
-    // Sync wallet state when active user changes
-    const syncWalletFromStore = useCallback(() => {
-        if (!user) {
-            setBalance(0);
-            setTransactions([]);
-            return;
-        }
-
-        // Backward compatibility: If it's farmer_1 and old localStorage keys exist, migrate once
-        const oldBalance = localStorage.getItem('gramai_wallet_balance');
-        const oldTx = localStorage.getItem('gramai_wallet_tx');
-        const wallet = getUserWallet(user.id);
-
-        if (user.id === 'farmer_1' && oldBalance && (!wallet || wallet.transactions.length === 0)) {
-            const parsedOldTx = oldTx ? JSON.parse(oldTx) : [];
-            const migrated = {
-                balance: parseFloat(oldBalance) || 500,
-                transactions: parsedOldTx.length > 0 ? parsedOldTx : wallet.transactions
-            };
-            saveUserWallet('farmer_1', migrated);
-            setBalance(migrated.balance);
-            setTransactions(migrated.transactions);
-            return;
-        }
-
-        setBalance(wallet.balance || 0);
-        setTransactions(wallet.transactions || []);
-    }, [user]);
+    const [walletState, setWalletState] = useState({
+        uid: null,
+        balance: 0,
+        transactions: []
+    });
 
     useEffect(() => {
-        syncWalletFromStore();
-    }, [syncWalletFromStore, activeUserId]);
+        if (!uid) return;
 
-    const addFunds = (amount, title = 'Deposit', metadata = {}) => {
-        if (!user) {
-            toast.error("Please log in first!");
-            return false;
-        }
-        if (amount <= 0 || isNaN(Number(amount))) {
-            toast.error("Enter a valid amount!");
-            return false;
-        }
+        let cancelled = false;
 
-        const numAmount = Number(amount);
-        const updated = addWalletCredit(user.id, numAmount, title, {
-            category: user.role === 'provider' ? 'Deposit' : 'Wallet Refill',
-            ...metadata
+        ensureWallet(uid).catch((err) => {
+            console.error('Failed to ensure user wallet:', err);
         });
 
-        if (updated) {
-            setBalance(updated.balance);
-            setTransactions(updated.transactions);
+        const unsubWallet = subscribeWallet(
+            uid,
+            (walletData) => {
+                if (cancelled) return;
+                setWalletState((prev) => ({
+                    uid,
+                    balance: walletData.balance,
+                    transactions: prev.uid === uid ? prev.transactions : []
+                }));
+            },
+            (err) => {
+                console.error('Wallet subscription error:', err);
+            }
+        );
+
+        const unsubTx = subscribeTransactions(
+            uid,
+            (txList) => {
+                if (cancelled) return;
+                setWalletState((prev) => ({
+                    uid,
+                    balance: prev.uid === uid ? prev.balance : 0,
+                    transactions: txList
+                }));
+            },
+            (err) => {
+                console.error('Transactions subscription error:', err);
+            }
+        );
+
+        return () => {
+            cancelled = true;
+            unsubWallet();
+            unsubTx();
+        };
+    }, [uid]);
+
+    const balance = uid && walletState.uid === uid ? walletState.balance : 0;
+    const transactions = uid && walletState.uid === uid ? walletState.transactions : [];
+
+    const addFunds = async (amount, title = 'Deposit') => {
+        if (!uid) {
+            toast.error('Please log in first!');
+            return false;
+        }
+        const numAmount = Number(amount);
+        if (!Number.isFinite(numAmount) || numAmount <= 0) {
+            toast.error('Enter a valid amount!');
+            return false;
+        }
+        if (numAmount > 10000) {
+            toast.error('Maximum top-up is ₹10,000 per transaction');
+            return false;
+        }
+
+        try {
+            await topUp(uid, numAmount, title);
             toast.success(`₹${numAmount.toLocaleString()} Added to Wallet!`);
             return true;
+        } catch (err) {
+            toast.error(getWalletErrorMessage(err, 'Failed to add funds'));
+            return false;
         }
-        return false;
     };
 
-    const spendFunds = (amount, title = 'Service Payment', metadata = {}) => {
-        if (!user) {
-            toast.error("Please log in first!");
+    const spendFunds = async (amount, title = 'Service Payment', metadataOrCategory = 'market') => {
+        if (!uid) {
+            toast.error('Please log in first!');
             return false;
         }
         const numAmount = Number(amount);
-        if (numAmount > balance) {
-            toast.error("Insufficient Wallet Balance!");
+        if (!Number.isFinite(numAmount) || numAmount <= 0) {
+            toast.error('Enter a valid payment amount!');
             return false;
         }
 
-        const updated = addWalletDebit(user.id, numAmount, title, {
-            category: 'Service Payment',
-            ...metadata
-        });
+        const isStringCategory = typeof metadataOrCategory === 'string';
+        const category = isStringCategory
+            ? metadataOrCategory
+            : (metadataOrCategory?.category || 'market');
+        const extra = isStringCategory ? {} : (metadataOrCategory || {});
 
-        if (updated) {
-            setBalance(updated.balance);
-            setTransactions(updated.transactions);
+        try {
+            await spend(uid, numAmount, title, category, extra);
             toast.info(`₹${numAmount.toLocaleString()} Deducted from Wallet.`);
             return true;
+        } catch (err) {
+            toast.error(getWalletErrorMessage(err, 'Payment failed'));
+            return false;
         }
-        return false;
     };
 
-    // Provider withdrawal / payout request
-    const requestPayout = (amount, details = 'HDFC Bank ****4102') => {
-        if (!user || user.role !== 'provider') {
-            toast.error("Only providers can request bank payouts!");
+    const requestPayout = async (amount, details = 'HDFC Bank ****4102') => {
+        if (!uid || user?.role !== 'provider') {
+            toast.error('Only providers can request bank payouts!');
             return false;
         }
         const numAmount = Number(amount);
-        if (numAmount <= 0 || isNaN(numAmount)) {
-            toast.error("Enter a valid payout amount!");
-            return false;
-        }
-        if (numAmount > balance) {
-            toast.error("Requested amount exceeds available balance!");
+        if (!Number.isFinite(numAmount) || numAmount <= 0) {
+            toast.error('Enter a valid payout amount!');
             return false;
         }
 
-        const updated = addWalletDebit(user.id, numAmount, `Bank Payout (${details})`, {
-            category: 'Payout',
-            status: 'Processing'
-        });
-
-        if (updated) {
-            setBalance(updated.balance);
-            setTransactions(updated.transactions);
+        try {
+            await payout(uid, numAmount, `Bank Payout (${details})`);
             toast.success(`Payout of ₹${numAmount.toLocaleString()} initiated successfully!`);
             return true;
+        } catch (err) {
+            toast.error(getWalletErrorMessage(err, 'Payout request failed'));
+            return false;
         }
-        return false;
     };
 
-    // Execute atomic rental payment from Farmer to Provider
-    const executeRentalPayment = ({
-        farmerId,
-        farmerName,
-        providerId,
-        providerName,
-        equipmentId,
-        equipmentName,
-        bookingId,
-        amount
-    }) => {
-        const result = processRentalPayment({
-            farmerId,
-            farmerName,
-            providerId,
-            providerName,
-            equipmentId,
-            equipmentName,
-            bookingId,
-            amount: Number(amount)
-        });
+    const payForRental = async ({ farmerId, providerId, bookingId, title }) => {
+        const effectiveFarmerId = farmerId || uid;
+        if (!effectiveFarmerId) {
+            toast.error('Please log in first!');
+            return false;
+        }
 
-        if (result.success) {
-            syncWalletFromStore();
+        try {
+            await payRental({
+                farmerId: effectiveFarmerId,
+                providerId,
+                bookingId,
+                title
+            });
+            toast.success('Rental payment completed via wallet!');
             return true;
-        } else {
-            toast.error(result.error || "Payment processing failed");
+        } catch (err) {
+            toast.error(getWalletErrorMessage(err, 'Rental payment failed'));
             return false;
         }
     };
@@ -170,8 +185,7 @@ export const WalletProvider = ({ children }) => {
                 addFunds,
                 spendFunds,
                 requestPayout,
-                executeRentalPayment,
-                refreshWallet: syncWalletFromStore,
+                payForRental
             }}
         >
             {children}
@@ -181,6 +195,6 @@ export const WalletProvider = ({ children }) => {
 
 export const useWallet = () => {
     const context = useContext(WalletContext);
-    if (!context) throw new Error("useWallet must be used within WalletProvider");
+    if (!context) throw new Error('useWallet must be used within WalletProvider');
     return context;
 };
