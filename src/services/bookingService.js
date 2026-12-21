@@ -1,0 +1,216 @@
+import {
+    collection,
+    doc,
+    setDoc,
+    updateDoc,
+    query,
+    where,
+    onSnapshot,
+    serverTimestamp
+} from 'firebase/firestore';
+import { db } from '../firebase';
+
+const BOOKINGS_COLLECTION = 'bookings';
+
+export const BOOKING_STATUS_LABELS = {
+    PENDING: 'Pending',
+    ACCEPTED: 'Accepted',
+    'IN PROGRESS': 'In Progress',
+    COMPLETED: 'Completed',
+    REJECTED: 'Rejected'
+};
+
+/**
+ * Normalizes any legacy or mixed-case booking status into canonical uppercase values.
+ */
+export const normalizeBookingStatus = (status) => {
+    if (typeof status !== 'string') return 'PENDING';
+    const upper = status.trim().toUpperCase().replace(/_/g, ' ');
+    if (Object.prototype.hasOwnProperty.call(BOOKING_STATUS_LABELS, upper)) {
+        return upper;
+    }
+    return 'PENDING';
+};
+
+export const getBookingStatusLabel = (status) => {
+    const normalized = normalizeBookingStatus(status);
+    return BOOKING_STATUS_LABELS[normalized] || 'Pending';
+};
+
+const toPlainMillis = (value) => {
+    if (value === null || value === undefined) return Date.now();
+    if (typeof value.toMillis === 'function') return value.toMillis();
+    if (typeof value.seconds === 'number') return value.seconds * 1000;
+    if (typeof value === 'number') return value;
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? Date.now() : parsed;
+};
+
+const normalizeBookingDoc = (snapshotDoc) => {
+    const data = snapshotDoc.data();
+    const createdAt = toPlainMillis(data.createdAt);
+    const updatedAt = toPlainMillis(data.updatedAt);
+    return {
+        id: snapshotDoc.id,
+        ...data,
+        status: normalizeBookingStatus(data.status),
+        createdAt,
+        updatedAt
+    };
+};
+
+const sortByCreatedDesc = (items) => (
+    [...items].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+);
+
+export const createBooking = async (farmer, machine, details = {}) => {
+    if (!farmer?.id) {
+        throw new Error('Please sign in to create a booking');
+    }
+    const providerId = machine?.providerId || machine?.ownerId;
+    if (!providerId || !machine?.id) {
+        throw new Error('Selected equipment details are incomplete');
+    }
+    if (providerId === farmer.id) {
+        throw new Error('You cannot book your own equipment');
+    }
+
+    const amount = Number(details.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) {
+        throw new Error('Booking amount must be between ₹1 and ₹10,00,000');
+    }
+
+    const hours = Number(details.hours);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 240) {
+        throw new Error('Booking duration must be between 0.1 and 240 hours');
+    }
+
+    const bookingRef = doc(collection(db, BOOKINGS_COLLECTION));
+    const nowMs = Date.now();
+
+    const payload = {
+        farmerId: farmer.id,
+        farmerName: String(farmer.name || 'Farmer').trim().slice(0, 100),
+        farmerPhone: String(farmer.phone || '').trim().slice(0, 20),
+        providerId,
+        providerName: String(machine.providerName || machine.ownerName || 'Provider').trim().slice(0, 100),
+        equipmentId: machine.id,
+        equipmentName: String(details.equipmentName || 'Tractor').trim().slice(0, 100),
+        category: String(details.category || 'Land Prep').trim().slice(0, 60),
+        amount,
+        hours,
+        location: String(details.location || 'Kothrud, Pune').trim().slice(0, 200),
+        plotNo: String(details.plotNo || 'Plot #1').trim().slice(0, 60),
+        status: 'PENDING',
+        paymentStatus: 'Pending',
+        paymentMode: null,
+        notes: String(details.notes || '').trim().slice(0, 500),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+    };
+
+    await setDoc(bookingRef, payload);
+
+    return {
+        ...payload,
+        id: bookingRef.id,
+        createdAt: nowMs,
+        updatedAt: nowMs
+    };
+};
+
+export const subscribeProviderBookings = (uid, onData, onError) => {
+    if (!uid) {
+        onData?.([]);
+        return () => {};
+    }
+
+    const q = query(
+        collection(db, BOOKINGS_COLLECTION),
+        where('providerId', '==', uid)
+    );
+
+    return onSnapshot(
+        q,
+        (snapshot) => {
+            const items = sortByCreatedDesc(snapshot.docs.map(normalizeBookingDoc));
+            onData?.(items);
+        },
+        (error) => {
+            onError?.(error);
+        }
+    );
+};
+
+export const subscribeFarmerBookings = (uid, onData, onError) => {
+    if (!uid) {
+        onData?.([]);
+        return () => {};
+    }
+
+    const q = query(
+        collection(db, BOOKINGS_COLLECTION),
+        where('farmerId', '==', uid)
+    );
+
+    return onSnapshot(
+        q,
+        (snapshot) => {
+            const items = sortByCreatedDesc(snapshot.docs.map(normalizeBookingDoc));
+            onData?.(items);
+        },
+        (error) => {
+            onError?.(error);
+        }
+    );
+};
+
+export const subscribeBooking = (id, onData, onError) => {
+    if (!id) {
+        onData?.(null);
+        return () => {};
+    }
+
+    const docRef = doc(db, BOOKINGS_COLLECTION, id);
+    return onSnapshot(
+        docRef,
+        (snapshot) => {
+            if (!snapshot.exists()) {
+                onData?.(null);
+                return;
+            }
+            onData?.(normalizeBookingDoc(snapshot));
+        },
+        (error) => {
+            onError?.(error);
+        }
+    );
+};
+
+export const updateBookingStatus = async (id, status) => {
+    if (!id) throw new Error('Booking ID is required');
+    const normalized = normalizeBookingStatus(status);
+    await updateDoc(doc(db, BOOKINGS_COLLECTION, id), {
+        status: normalized,
+        updatedAt: serverTimestamp()
+    });
+};
+
+export const updateBookingPayment = async (id, fields = {}) => {
+    if (!id) throw new Error('Booking ID is required');
+    await updateDoc(doc(db, BOOKINGS_COLLECTION, id), {
+        paymentMode: fields.paymentMode ?? null,
+        paymentStatus: String(fields.paymentStatus || 'Pending').trim().slice(0, 60),
+        updatedAt: serverTimestamp()
+    });
+};
+
+export const completeBooking = async (id, fields = {}) => {
+    if (!id) throw new Error('Booking ID is required');
+    await updateDoc(doc(db, BOOKINGS_COLLECTION, id), {
+        status: 'COMPLETED',
+        paymentStatus: String(fields.paymentStatus || 'Paid').trim().slice(0, 60),
+        paymentMode: fields.paymentMode ?? 'cash',
+        updatedAt: serverTimestamp()
+    });
+};
