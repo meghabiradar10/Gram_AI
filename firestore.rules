@@ -36,6 +36,28 @@ rules_version = '2';
 //   - img: string (optional, <= 2000 chars)
 //   - createdAt: timestamp (required, must equal request.time on create, immutable)
 //
+// Collection: bookings
+// Document ID: {bookingId} (Auto-generated ID)
+// Fields:
+//   - farmerId: string (required, 1..128 chars, must equal request.auth.uid on create, immutable)
+//   - farmerName: string (required, 1..100 chars)
+//   - farmerPhone: string (required, <= 20 chars)
+//   - providerId: string (required, 1..128 chars, must != request.auth.uid and match equipment ownerId on create, immutable)
+//   - providerName: string (required, 1..100 chars)
+//   - equipmentId: string (required, 1..128 chars, must exist in equipments on create, immutable)
+//   - equipmentName: string (required, 1..100 chars)
+//   - category: string (required, <= 60 chars, immutable)
+//   - amount: number (required, > 0 && <= 1000000, immutable)
+//   - hours: number (required, > 0 && <= 240, immutable)
+//   - location: string (required, 1..200 chars)
+//   - plotNo: string (required, <= 60 chars)
+//   - status: string (required, 'PENDING' on create; valid transitions only)
+//   - paymentStatus: string (required, 'Pending' on create, <= 60 chars)
+//   - paymentMode: string or null (required, null on create, 'cash' | 'credit' | null on update)
+//   - notes: string (required, <= 500 chars)
+//   - createdAt: timestamp (required, must equal request.time on create, immutable)
+//   - updatedAt: timestamp (required, must equal request.time on create and update)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -118,6 +140,100 @@ service cloud.firestore {
              (!('reviewsCount' in data) || (data.reviewsCount is number && data.reviewsCount >= 0));
     }
 
+    // Validate booking document schema and field bounds on create and update
+    function isValidBooking(data) {
+      return data.keys().hasOnly([
+               'farmerId', 'farmerName', 'farmerPhone', 'providerId', 'providerName',
+               'equipmentId', 'equipmentName', 'category', 'amount', 'hours',
+               'location', 'plotNo', 'status', 'paymentStatus', 'paymentMode',
+               'notes', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasAll([
+               'farmerId', 'farmerName', 'farmerPhone', 'providerId', 'providerName',
+               'equipmentId', 'equipmentName', 'category', 'amount', 'hours',
+               'location', 'plotNo', 'status', 'paymentStatus', 'paymentMode',
+               'notes', 'createdAt', 'updatedAt'
+             ]) &&
+             data.farmerId is string && data.farmerId.size() > 0 && data.farmerId.size() <= 128 &&
+             data.providerId is string && data.providerId.size() > 0 && data.providerId.size() <= 128 &&
+             data.equipmentId is string && data.equipmentId.size() > 0 && data.equipmentId.size() <= 128 &&
+             data.farmerName is string && data.farmerName.size() > 0 && data.farmerName.size() <= 100 &&
+             data.providerName is string && data.providerName.size() > 0 && data.providerName.size() <= 100 &&
+             data.equipmentName is string && data.equipmentName.size() > 0 && data.equipmentName.size() <= 100 &&
+             data.farmerPhone is string && data.farmerPhone.size() <= 20 &&
+             data.category is string && data.category.size() <= 60 &&
+             data.plotNo is string && data.plotNo.size() <= 60 &&
+             data.paymentStatus is string && data.paymentStatus.size() <= 60 &&
+             data.location is string && data.location.size() > 0 && data.location.size() <= 200 &&
+             data.notes is string && data.notes.size() <= 500 &&
+             (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 1000000 &&
+             (data.hours is int || data.hours is float) && data.hours > 0 && data.hours <= 240 &&
+             data.status is string &&
+             data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'IN PROGRESS', 'COMPLETED'] &&
+             (data.paymentMode == null || (data.paymentMode is string && data.paymentMode in ['cash', 'credit'])) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // Validate booking creation constraints
+    function isValidBookingCreate(data) {
+      return request.auth != null &&
+             data.farmerId == request.auth.uid &&
+             data.providerId != request.auth.uid &&
+             isValidBooking(data) &&
+             data.status == 'PENDING' &&
+             data.paymentStatus == 'Pending' &&
+             data.paymentMode == null &&
+             data.createdAt == request.time &&
+             data.updatedAt == request.time &&
+             exists(/databases/$(database)/documents/equipments/$(data.equipmentId)) &&
+             get(/databases/$(database)/documents/equipments/$(data.equipmentId)).data.ownerId == data.providerId;
+    }
+
+    // Validate booking immutable fields and allowed state transitions on update
+    function isValidBookingUpdate(data, prev) {
+      return request.auth != null &&
+             isValidBooking(data) &&
+             data.farmerId == prev.farmerId &&
+             data.providerId == prev.providerId &&
+             data.equipmentId == prev.equipmentId &&
+             data.amount == prev.amount &&
+             data.hours == prev.hours &&
+             data.category == prev.category &&
+             data.createdAt == prev.createdAt &&
+             data.updatedAt == request.time &&
+             (
+               // a) Provider PENDING -> ACCEPTED or REJECTED
+               (request.auth.uid == prev.providerId &&
+                prev.status == 'PENDING' &&
+                data.status in ['ACCEPTED', 'REJECTED'] &&
+                data.diff(prev).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+               // b) Farmer ACCEPTED -> ACCEPTED changing only paymentMode and paymentStatus
+               (request.auth.uid == prev.farmerId &&
+                prev.status == 'ACCEPTED' &&
+                data.status == 'ACCEPTED' &&
+                data.diff(prev).affectedKeys().hasOnly(['paymentMode', 'paymentStatus', 'updatedAt']) &&
+                (data.paymentMode == null || (data.paymentMode is string && data.paymentMode in ['cash', 'credit'])) &&
+                data.paymentStatus is string &&
+                data.paymentStatus.size() > 0 &&
+                data.paymentStatus.size() <= 60) ||
+               // c) Farmer or provider ACCEPTED -> 'IN PROGRESS'
+               ((request.auth.uid == prev.farmerId || request.auth.uid == prev.providerId) &&
+                prev.status == 'ACCEPTED' &&
+                data.status == 'IN PROGRESS' &&
+                data.diff(prev).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+               // d) Farmer or provider 'IN PROGRESS' -> 'COMPLETED'
+               ((request.auth.uid == prev.farmerId || request.auth.uid == prev.providerId) &&
+                prev.status == 'IN PROGRESS' &&
+                data.status == 'COMPLETED' &&
+                data.diff(prev).affectedKeys().hasOnly(['status', 'paymentStatus', 'paymentMode', 'updatedAt']) &&
+                data.paymentStatus is string &&
+                data.paymentStatus.size() > 0 &&
+                data.paymentStatus.size() <= 60 &&
+                (data.paymentMode == null || (data.paymentMode is string && data.paymentMode in ['cash', 'credit'])))
+             );
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -160,6 +276,22 @@ service cloud.firestore {
       // Only the equipment owner can delete their listing
       allow delete: if request.auth != null &&
                        resource.data.ownerId == request.auth.uid;
+    }
+
+    // NOTE: paymentStatus == 'Paid' is NOT yet tied to a real wallet debit (wallet migrates in the next step).
+    match /bookings/{bookingId} {
+      // Only the booking's farmer or provider can read the booking
+      allow read: if request.auth != null &&
+                     (resource.data.farmerId == request.auth.uid || resource.data.providerId == request.auth.uid);
+
+      // Only the signed-in farmer can create a PENDING booking for another provider's existing equipment
+      allow create: if isValidBookingCreate(request.resource.data);
+
+      // Only valid state/payment transitions by authorized participants with immutable core fields
+      allow update: if isValidBookingUpdate(request.resource.data, resource.data);
+
+      // Prevent client-side deletion of booking records
+      allow delete: if false;
     }
 
     // Default deny catch-all for all other collections and subcollections
