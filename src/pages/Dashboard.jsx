@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -29,8 +29,15 @@ import {
 } from 'chart.js';
 import { Line, Bar, Doughnut } from 'react-chartjs-2';
 import { useAuth } from '../context/AuthContext';
+import { toast } from 'react-toastify';
 import { bookings } from '../data/mockDB';
-import { getBookingsByProvider, updateBookingStatus } from '../data/platformStore';
+import {
+    subscribeProviderBookings,
+    updateBookingStatus,
+    completeBooking,
+    normalizeBookingStatus,
+    getBookingStatusLabel
+} from '../services/bookingService';
 import {
     subscribeProviderEquipments,
     calculateAverageRating
@@ -292,23 +299,17 @@ const ProviderDash = ({ user, loading, navigate }) => {
     const [providerBookings, setProviderBookings] = useState([]);
     const [showHeatmap, setShowHeatmap] = useState(false);
     const [selectedBooking, setSelectedBooking] = useState(null);
-
-    const loadProviderData = useCallback(() => {
-        if (!providerId) return;
-        const bk = getBookingsByProvider(providerId);
-        setProviderBookings(bk);
-    }, [providerId]);
+    const [updatingBooking, setUpdatingBooking] = useState(false);
 
     useEffect(() => {
         if (!providerId) return;
-        loadProviderData();
-        window.addEventListener('storage', loadProviderData);
-        const interval = setInterval(loadProviderData, 1500);
-        return () => {
-            window.removeEventListener('storage', loadProviderData);
-            clearInterval(interval);
-        };
-    }, [loadProviderData, providerId]);
+        const unsubscribe = subscribeProviderBookings(
+            providerId,
+            (items) => setProviderBookings(items),
+            () => {}
+        );
+        return unsubscribe;
+    }, [providerId]);
 
     useEffect(() => {
         if (!providerId) return;
@@ -322,11 +323,14 @@ const ProviderDash = ({ user, loading, navigate }) => {
 
     // Dynamic metrics
     const totalRevenue = providerBookings
-        .filter(b => b.status === 'Completed' || b.paymentStatus === 'Paid')
+        .filter(b => normalizeBookingStatus(b.status) === 'COMPLETED' || b.paymentStatus === 'Paid')
         .reduce((sum, b) => sum + Number(b.amount || 0), 0);
 
     const pendingJobsCount = providerBookings
-        .filter(b => b.status === 'Pending' || b.status === 'In Progress').length;
+        .filter(b => {
+            const st = normalizeBookingStatus(b.status);
+            return st === 'PENDING' || st === 'IN PROGRESS';
+        }).length;
 
     const activeUnitsCount = providerEquipments.filter(e => e.availability).length;
 
@@ -359,9 +363,25 @@ const ProviderDash = ({ user, loading, navigate }) => {
         },
     ];
 
-    const handleQuickStatus = (bookingId, status) => {
-        updateBookingStatus(bookingId, status);
-        loadProviderData();
+    const handleQuickStatus = async (bookingId, status, bookingObj) => {
+        if (updatingBooking) return;
+        const normalizedTarget = normalizeBookingStatus(status);
+        setUpdatingBooking(true);
+        try {
+            if (normalizedTarget === 'COMPLETED') {
+                await completeBooking(bookingId, {
+                    paymentStatus: 'Paid',
+                    paymentMode: bookingObj?.paymentMode ?? 'cash'
+                });
+            } else {
+                await updateBookingStatus(bookingId, normalizedTarget);
+            }
+            toast.success(`Booking status updated to ${getBookingStatusLabel(normalizedTarget)}`);
+        } catch (err) {
+            toast.error(err?.message || 'Failed to update booking status');
+        } finally {
+            setUpdatingBooking(false);
+        }
     };
 
     return (
@@ -440,7 +460,9 @@ const ProviderDash = ({ user, loading, navigate }) => {
                     </div>
                 ) : (
                     <div className="space-y-4">
-                        {providerBookings.slice(0, 5).map((b) => (
+                        {providerBookings.slice(0, 5).map((b) => {
+                            const normStatus = normalizeBookingStatus(b.status);
+                            return (
                             <div
                                 key={b.id}
                                 className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 bg-slate-50 dark:bg-slate-800/20 rounded-3xl border border-slate-100 dark:border-slate-800 hover:border-primary-200 dark:hover:border-primary-900 transition-all"
@@ -454,7 +476,7 @@ const ProviderDash = ({ user, loading, navigate }) => {
                                             {b.farmerName}
                                         </p>
                                         <p className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
-                                            <span>{b.equipmentName}</span> • <span>{b.location}</span> • <span>{new Date(b.date).toLocaleDateString()}</span>
+                                            <span>{b.equipmentName}</span> • <span>{b.location}</span> • <span>{new Date(b.createdAt || b.date).toLocaleDateString()}</span>
                                         </p>
                                     </div>
                                 </div>
@@ -466,42 +488,45 @@ const ProviderDash = ({ user, loading, navigate }) => {
                                         </p>
                                         <p
                                             className={`text-[10px] font-black uppercase ${
-                                                b.status?.toUpperCase() === 'COMPLETED'
+                                                normStatus === 'COMPLETED'
                                                     ? 'text-green-600'
-                                                    : b.status?.toUpperCase() === 'IN PROGRESS'
+                                                    : normStatus === 'IN PROGRESS'
                                                     ? 'text-blue-600'
-                                                    : b.status?.toUpperCase() === 'ACCEPTED'
+                                                    : normStatus === 'ACCEPTED'
                                                     ? 'text-emerald-600'
-                                                    : b.status?.toUpperCase() === 'PENDING'
+                                                    : normStatus === 'PENDING'
                                                     ? 'text-amber-500'
                                                     : 'text-red-500'
                                             }`}
                                         >
-                                            {b.status}
+                                            {getBookingStatusLabel(b.status)}
                                         </p>
                                     </div>
 
                                     <div className="flex items-center gap-2">
-                                        {(b.status?.toUpperCase() === 'PENDING') && (
+                                        {normStatus === 'PENDING' && (
                                             <>
                                                 <button
-                                                    onClick={() => handleQuickStatus(b.id, 'ACCEPTED')}
-                                                    className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition-all shadow-sm"
+                                                    disabled={updatingBooking}
+                                                    onClick={() => handleQuickStatus(b.id, 'ACCEPTED', b)}
+                                                    className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition-all shadow-sm disabled:opacity-60"
                                                 >
                                                     Accept
                                                 </button>
                                                 <button
-                                                    onClick={() => handleQuickStatus(b.id, 'REJECTED')}
-                                                    className="px-3 py-1.5 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-950/30 rounded-xl text-xs font-bold transition-all"
+                                                    disabled={updatingBooking}
+                                                    onClick={() => handleQuickStatus(b.id, 'REJECTED', b)}
+                                                    className="px-3 py-1.5 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-950/30 rounded-xl text-xs font-bold transition-all disabled:opacity-60"
                                                 >
                                                     Reject
                                                 </button>
                                             </>
                                         )}
-                                        {(b.status?.toUpperCase() === 'ACCEPTED') && (
+                                        {normStatus === 'ACCEPTED' && (
                                             <button
-                                                onClick={() => handleQuickStatus(b.id, 'IN PROGRESS')}
-                                                className="px-3 py-1.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all"
+                                                disabled={updatingBooking}
+                                                onClick={() => handleQuickStatus(b.id, 'IN PROGRESS', b)}
+                                                className="px-3 py-1.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all disabled:opacity-60"
                                             >
                                                 Start
                                             </button>
@@ -515,7 +540,8 @@ const ProviderDash = ({ user, loading, navigate }) => {
                                     </div>
                                 </div>
                             </div>
-                        ))}
+                            );
+                        })}
                     </div>
                 )}
             </div>
@@ -545,7 +571,7 @@ const ProviderDash = ({ user, loading, navigate }) => {
                             </p>
                             <p className="flex justify-between">
                                 <span className="text-slate-400">Phone:</span>
-                                <span className="font-bold">{selectedBooking.farmerPhone || '9876543210'}</span>
+                                <span className="font-bold">{selectedBooking.farmerPhone || 'N/A'}</span>
                             </p>
                             <p className="flex justify-between">
                                 <span className="text-slate-400">Equipment:</span>
@@ -557,7 +583,7 @@ const ProviderDash = ({ user, loading, navigate }) => {
                             </p>
                             <p className="flex justify-between">
                                 <span className="text-slate-400">Current Status:</span>
-                                <span className="font-bold text-primary-600 uppercase">{selectedBooking.status}</span>
+                                <span className="font-bold text-primary-600 uppercase">{getBookingStatusLabel(selectedBooking.status)}</span>
                             </p>
                             <p className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700">
                                 <span className="font-bold">Total Amount:</span>
@@ -568,18 +594,36 @@ const ProviderDash = ({ user, loading, navigate }) => {
                         <div className="space-y-2">
                             <p className="text-xs font-bold text-slate-400 uppercase">Change Status:</p>
                             <div className="grid grid-cols-2 gap-2">
-                                {['ACCEPTED', 'REJECTED', 'IN PROGRESS', 'COMPLETED'].map((st) => (
-                                    <button
-                                        key={st}
-                                        onClick={() => {
-                                            handleQuickStatus(selectedBooking.id, st);
-                                            setSelectedBooking(null);
-                                        }}
-                                        className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-primary-50 dark:hover:bg-primary-950/20 text-xs font-bold transition-all text-center"
-                                    >
-                                        Mark {st}
-                                    </button>
-                                ))}
+                                {(() => {
+                                    const current = normalizeBookingStatus(selectedBooking.status);
+                                    const nextOptions = current === 'PENDING'
+                                        ? ['ACCEPTED', 'REJECTED']
+                                        : current === 'ACCEPTED'
+                                        ? ['IN PROGRESS']
+                                        : current === 'IN PROGRESS'
+                                        ? ['COMPLETED']
+                                        : [];
+                                    if (nextOptions.length === 0) {
+                                        return (
+                                            <p className="col-span-2 text-xs text-slate-400">
+                                                No further transitions available for {getBookingStatusLabel(current)} bookings.
+                                            </p>
+                                        );
+                                    }
+                                    return nextOptions.map((st) => (
+                                        <button
+                                            key={st}
+                                            disabled={updatingBooking}
+                                            onClick={() => {
+                                                handleQuickStatus(selectedBooking.id, st, selectedBooking);
+                                                setSelectedBooking(null);
+                                            }}
+                                            className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-primary-50 dark:hover:bg-primary-950/20 text-xs font-bold transition-all text-center disabled:opacity-60"
+                                        >
+                                            Mark {getBookingStatusLabel(st)}
+                                        </button>
+                                    ));
+                                })()}
                             </div>
                         </div>
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     Tractor,
@@ -29,9 +29,12 @@ import { toast } from 'react-toastify';
 import { useAuth } from '../context/AuthContext';
 import { useWallet } from '../context/WalletContext';
 import {
-    getBookingsByProvider,
-    updateBookingStatus
-} from '../data/platformStore';
+    subscribeProviderBookings,
+    updateBookingStatus,
+    completeBooking,
+    normalizeBookingStatus,
+    getBookingStatusLabel
+} from '../services/bookingService';
 import {
     subscribeProviderEquipments,
     addEquipment,
@@ -55,7 +58,7 @@ const ProviderHub = () => {
     const [activeTab, setActiveTab] = useState('fleet'); // 'fleet' | 'bookings' | 'map'
     const [equipments, setEquipments] = useState([]);
     const [bookingsList, setBookingsList] = useState([]);
-    const [bookingFilter, setBookingFilter] = useState('All'); // 'All' | 'Pending' | 'Accepted' | 'In Progress' | 'Completed' | 'Rejected'
+    const [bookingFilter, setBookingFilter] = useState('ALL'); // 'ALL' | 'PENDING' | 'ACCEPTED' | 'IN PROGRESS' | 'COMPLETED' | 'REJECTED'
     const [searchQuery, setSearchQuery] = useState('');
 
     // Modals
@@ -75,24 +78,15 @@ const ProviderHub = () => {
     const [formAvailable, setFormAvailable] = useState(true);
     const [saving, setSaving] = useState(false);
 
-    const loadData = useCallback(() => {
-        if (!providerId) {
-            setBookingsList([]);
-            return;
-        }
-        const bk = getBookingsByProvider(providerId);
-        setBookingsList(bk);
-    }, [providerId]);
-
     useEffect(() => {
-        loadData();
-        window.addEventListener('storage', loadData);
-        const interval = setInterval(loadData, 1500);
-        return () => {
-            window.removeEventListener('storage', loadData);
-            clearInterval(interval);
-        };
-    }, [loadData]);
+        if (!providerId) return;
+        const unsubscribe = subscribeProviderBookings(
+            providerId,
+            (items) => setBookingsList(items),
+            (err) => toast.error(err?.message || 'Failed to load bookings')
+        );
+        return unsubscribe;
+    }, [providerId]);
 
     useEffect(() => {
         if (!providerId) return;
@@ -107,7 +101,7 @@ const ProviderHub = () => {
     // Metrics
     const totalEarnings = useMemo(() => {
         return bookingsList
-            .filter(b => b.status === 'Completed' || b.paymentStatus === 'Paid')
+            .filter(b => normalizeBookingStatus(b.status) === 'COMPLETED' || b.paymentStatus === 'Paid')
             .reduce((sum, b) => sum + Number(b.amount || 0), 0);
     }, [bookingsList]);
 
@@ -116,7 +110,10 @@ const ProviderHub = () => {
     }, [equipments]);
 
     const pendingJobsCount = useMemo(() => {
-        return bookingsList.filter(b => b.status === 'Pending' || b.status === 'In Progress').length;
+        return bookingsList.filter(b => {
+            const st = normalizeBookingStatus(b.status);
+            return st === 'PENDING' || st === 'IN PROGRESS';
+        }).length;
     }, [bookingsList]);
 
     const avgRating = useMemo(() => {
@@ -257,17 +254,35 @@ const ProviderHub = () => {
     };
 
     // Booking Status Operations
-    const handleUpdateBookingStatus = (bookingId, newStatus) => {
-        updateBookingStatus(bookingId, newStatus);
-        toast.success(`Booking status changed to: ${newStatus}`);
-        loadData();
-        refreshWallet();
+    const handleUpdateBookingStatus = async (bookingId, newStatus, bookingObj) => {
+        if (saving) return;
+        const normalizedTarget = normalizeBookingStatus(newStatus);
+        setSaving(true);
+        try {
+            if (normalizedTarget === 'COMPLETED') {
+                await completeBooking(bookingId, {
+                    paymentStatus: 'Paid',
+                    paymentMode: bookingObj?.paymentMode ?? 'cash'
+                });
+            } else {
+                await updateBookingStatus(bookingId, normalizedTarget);
+            }
+            toast.success(`Booking status changed to: ${getBookingStatusLabel(normalizedTarget)}`);
+            refreshWallet();
+            if (selectedBookingDetails?.id === bookingId) {
+                setSelectedBookingDetails(prev => prev ? { ...prev, status: normalizedTarget } : null);
+            }
+        } catch (err) {
+            toast.error(err?.message || 'Failed to update booking status');
+        } finally {
+            setSaving(false);
+        }
     };
 
     // Filtered bookings
     const filteredBookings = useMemo(() => {
         return bookingsList.filter(b => {
-            const matchesFilter = bookingFilter === 'All' || b.status === bookingFilter;
+            const matchesFilter = bookingFilter === 'ALL' || normalizeBookingStatus(b.status) === bookingFilter;
             const matchesSearch = searchQuery.trim() === '' ||
                 (b.farmerName && b.farmerName.toLowerCase().includes(searchQuery.toLowerCase())) ||
                 (b.equipmentName && b.equipmentName.toLowerCase().includes(searchQuery.toLowerCase())) ||
@@ -556,7 +571,7 @@ const ProviderHub = () => {
 
                         {/* Status Filter Pills */}
                         <div className="flex flex-wrap items-center gap-1.5 w-full md:w-auto">
-                            {['All', 'Pending', 'Accepted', 'In Progress', 'Completed', 'Rejected'].map((status) => (
+                            {['ALL', 'PENDING', 'ACCEPTED', 'IN PROGRESS', 'COMPLETED', 'REJECTED'].map((status) => (
                                 <button
                                     key={status}
                                     onClick={() => setBookingFilter(status)}
@@ -566,7 +581,7 @@ const ProviderHub = () => {
                                             : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:bg-slate-200'
                                     }`}
                                 >
-                                    {status}
+                                    {status === 'ALL' ? 'All' : getBookingStatusLabel(status)}
                                 </button>
                             ))}
                         </div>
@@ -581,14 +596,16 @@ const ProviderHub = () => {
                                 No Bookings Found
                             </h4>
                             <p className="text-xs text-slate-400 max-w-sm mt-1">
-                                {bookingFilter !== 'All'
-                                    ? `No bookings with status "${bookingFilter}" matching your criteria.`
+                                {bookingFilter !== 'ALL'
+                                    ? `No bookings with status "${getBookingStatusLabel(bookingFilter)}" matching your criteria.`
                                     : "Incoming booking requests from farmers will appear here."}
                             </p>
                         </div>
                     ) : (
                         <div className="space-y-4">
-                            {filteredBookings.map((b) => (
+                            {filteredBookings.map((b) => {
+                                const normStatus = normalizeBookingStatus(b.status);
+                                return (
                                 <div
                                     key={b.id}
                                     className="glass-card p-6 rounded-[28px] flex flex-col lg:flex-row lg:items-center justify-between gap-6 hover:shadow-xl transition-all border border-slate-100 dark:border-slate-800"
@@ -606,18 +623,18 @@ const ProviderHub = () => {
                                                 </h5>
                                                 <span
                                                     className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
-                                                        b.status === 'Completed'
+                                                        normStatus === 'COMPLETED'
                                                             ? 'bg-green-100 text-green-700 dark:bg-green-950/40 dark:text-green-400'
-                                                            : b.status === 'In Progress'
+                                                            : normStatus === 'IN PROGRESS'
                                                             ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400 animate-pulse'
-                                                            : b.status === 'Accepted'
+                                                            : normStatus === 'ACCEPTED'
                                                             ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400'
-                                                            : b.status === 'Pending'
+                                                            : normStatus === 'PENDING'
                                                             ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400'
                                                             : 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-400'
                                                     }`}
                                                 >
-                                                    {b.status}
+                                                    {getBookingStatusLabel(b.status)}
                                                 </span>
                                             </div>
 
@@ -632,11 +649,11 @@ const ProviderHub = () => {
                                                 </span>
                                                 <span className="flex items-center gap-1">
                                                     <Clock className="w-3.5 h-3.5" />
-                                                    {new Date(b.date).toLocaleDateString()} at{' '}
-                                                    {new Date(b.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                                    {new Date(b.createdAt || b.date).toLocaleDateString()} at{' '}
+                                                    {new Date(b.createdAt || b.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                                 </span>
                                                 <span className="flex items-center gap-1">
-                                                    <Phone className="w-3.5 h-3.5" /> {b.farmerPhone || '9876543210'}
+                                                    <Phone className="w-3.5 h-3.5" /> {b.farmerPhone || 'N/A'}
                                                 </span>
                                             </div>
                                         </div>
@@ -655,42 +672,46 @@ const ProviderHub = () => {
 
                                         {/* Action buttons depending on status */}
                                         <div className="flex items-center gap-2">
-                                            {(b.status?.toUpperCase() === 'PENDING') && (
+                                            {normStatus === 'PENDING' && (
                                                 <>
                                                     <button
-                                                        onClick={() => handleUpdateBookingStatus(b.id, 'ACCEPTED')}
-                                                        className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
+                                                        disabled={saving}
+                                                        onClick={() => handleUpdateBookingStatus(b.id, 'ACCEPTED', b)}
+                                                        className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 disabled:opacity-60"
                                                     >
                                                         <CheckCircle2 className="w-4 h-4" /> Accept
                                                     </button>
                                                     <button
-                                                        onClick={() => handleUpdateBookingStatus(b.id, 'REJECTED')}
-                                                        className="px-3 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-xl text-xs font-bold transition-all"
+                                                        disabled={saving}
+                                                        onClick={() => handleUpdateBookingStatus(b.id, 'REJECTED', b)}
+                                                        className="px-3 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-xl text-xs font-bold transition-all disabled:opacity-60"
                                                     >
                                                         <XCircle className="w-4 h-4" /> Reject
                                                     </button>
                                                 </>
                                             )}
 
-                                            {(b.status?.toUpperCase() === 'ACCEPTED') && (
+                                            {normStatus === 'ACCEPTED' && (
                                                 <button
-                                                    onClick={() => handleUpdateBookingStatus(b.id, 'IN PROGRESS')}
-                                                    className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
+                                                    disabled={saving}
+                                                    onClick={() => handleUpdateBookingStatus(b.id, 'IN PROGRESS', b)}
+                                                    className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 disabled:opacity-60"
                                                 >
                                                     <Play className="w-4 h-4" /> Start Work
                                                 </button>
                                             )}
 
-                                            {(b.status?.toUpperCase() === 'IN PROGRESS') && (
+                                            {normStatus === 'IN PROGRESS' && (
                                                 <button
-                                                    onClick={() => handleUpdateBookingStatus(b.id, 'COMPLETED')}
-                                                    className="px-4 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5"
+                                                    disabled={saving}
+                                                    onClick={() => handleUpdateBookingStatus(b.id, 'COMPLETED', b)}
+                                                    className="px-4 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 disabled:opacity-60"
                                                 >
                                                     <CheckCircle2 className="w-4 h-4" /> Mark Complete
                                                 </button>
                                             )}
 
-                                            {(b.status?.toUpperCase() === 'COMPLETED') && (
+                                            {normStatus === 'COMPLETED' && (
                                                 <div className="px-3 py-2 bg-green-50 dark:bg-green-950/20 text-green-700 dark:text-green-400 rounded-xl text-xs font-bold flex items-center gap-1.5">
                                                     <CheckCircle2 className="w-4 h-4" /> Service Finished
                                                 </div>
@@ -706,7 +727,8 @@ const ProviderHub = () => {
                                         </div>
                                     </div>
                                 </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </div>
@@ -976,7 +998,7 @@ const ProviderHub = () => {
                                     </div>
                                     <div className="flex justify-between">
                                         <span className="text-slate-400 font-bold">Contact Phone:</span>
-                                        <span className="font-bold">{selectedBookingDetails.farmerPhone || '9876543210'}</span>
+                                        <span className="font-bold">{selectedBookingDetails.farmerPhone || 'N/A'}</span>
                                     </div>
                                     <div className="flex justify-between">
                                         <span className="text-slate-400 font-bold">Location:</span>
@@ -988,7 +1010,7 @@ const ProviderHub = () => {
                                     </div>
                                     <div className="flex justify-between">
                                         <span className="text-slate-400 font-bold">Status:</span>
-                                        <span className="font-bold uppercase text-primary-600">{selectedBookingDetails.status}</span>
+                                        <span className="font-bold uppercase text-primary-600">{getBookingStatusLabel(selectedBookingDetails.status)}</span>
                                     </div>
                                     <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700">
                                         <span className="font-bold">Total Amount:</span>
@@ -1001,22 +1023,33 @@ const ProviderHub = () => {
                                         Update Booking Status:
                                     </label>
                                     <div className="grid grid-cols-2 gap-2">
-                                        {['ACCEPTED', 'REJECTED', 'IN PROGRESS', 'COMPLETED'].map((st) => (
-                                            <button
-                                                key={st}
-                                                onClick={() => {
-                                                    handleUpdateBookingStatus(selectedBookingDetails.id, st);
-                                                    setSelectedBookingDetails(prev => ({ ...prev, status: st }));
-                                                }}
-                                                className={`py-2.5 px-3 rounded-xl font-bold text-xs transition-all border ${
-                                                    selectedBookingDetails.status?.toUpperCase() === st
-                                                        ? 'bg-primary-600 text-white border-primary-600'
-                                                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50'
-                                                }`}
-                                            >
-                                                Mark {st}
-                                            </button>
-                                        ))}
+                                        {(() => {
+                                            const current = normalizeBookingStatus(selectedBookingDetails.status);
+                                            const nextOptions = current === 'PENDING'
+                                                ? ['ACCEPTED', 'REJECTED']
+                                                : current === 'ACCEPTED'
+                                                ? ['IN PROGRESS']
+                                                : current === 'IN PROGRESS'
+                                                ? ['COMPLETED']
+                                                : [];
+                                            if (nextOptions.length === 0) {
+                                                return (
+                                                    <p className="col-span-2 text-xs text-slate-400">
+                                                        No further transitions available for {getBookingStatusLabel(current)} bookings.
+                                                    </p>
+                                                );
+                                            }
+                                            return nextOptions.map((st) => (
+                                                <button
+                                                    key={st}
+                                                    disabled={saving}
+                                                    onClick={() => handleUpdateBookingStatus(selectedBookingDetails.id, st, selectedBookingDetails)}
+                                                    className="py-2.5 px-3 rounded-xl font-bold text-xs transition-all border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 disabled:opacity-60"
+                                                >
+                                                    Mark {getBookingStatusLabel(st)}
+                                                </button>
+                                            ));
+                                        })()}
                                     </div>
                                 </div>
                             </div>
