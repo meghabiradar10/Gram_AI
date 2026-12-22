@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MapContainer, TileLayer, Marker, Popup, useMap, Circle } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -38,58 +38,61 @@ const MapUpdater = ({ center, zoom }) => {
     return null;
 };
 
-const TractorMarker = ({ userPos }) => {
-    const [position, setPosition] = useState(null);
-    const startPosRef = useRef(null);
-    const startTimeRef = useRef(null);
+const TractorMarker = ({ targetLat, targetLng }) => {
+    const markerRef = useRef(null);
     const duration = 15000; // 15 seconds arrival time
     const [remainingTime, setRemainingTime] = useState(15);
 
+    const initialPosition = useMemo(() => [targetLat, targetLng], [targetLat, targetLng]);
+
     useEffect(() => {
+        let cancelled = false;
+        let animationFrameId = null;
+
         // Set start position with random offset (~300-500m)
         const offsetLat = (Math.random() - 0.5) * 0.01;
         const offsetLng = (Math.random() - 0.5) * 0.01;
+        const startLat = targetLat + offsetLat;
+        const startLng = targetLng + offsetLng;
+        const startTime = performance.now();
+        let lastRemaining = null;
 
-        const startLat = userPos[0] + offsetLat;
-        const startLng = userPos[1] + offsetLng;
+        // Move Leaflet marker imperatively before first frame (avoids sync setState in effect)
+        markerRef.current?.setLatLng([startLat, startLng]);
 
-        startPosRef.current = [startLat, startLng];
-        setPosition([startLat, startLng]);
-        startTimeRef.current = Date.now();
-        setRemainingTime(Math.ceil(duration / 1000)); // Reset remaining time
-    }, [userPos]); // Re-run if userPos changes (new booking)
+        const animate = (now) => {
+            if (cancelled) return;
 
-    useEffect(() => {
-        if (!startPosRef.current) return;
-
-        let animationFrameId;
-
-        const animate = () => {
-            const now = Date.now();
-            const elapsed = now - startTimeRef.current;
+            const elapsed = Math.max(0, now - startTime);
             const progress = Math.min(elapsed / duration, 1);
 
             const timeLeft = Math.max(0, Math.ceil((duration - elapsed) / 1000));
-            setRemainingTime(timeLeft);
+            if (timeLeft !== lastRemaining) {
+                lastRemaining = timeLeft;
+                setRemainingTime(timeLeft);
+            }
 
             if (progress < 1) {
-                const lat = startPosRef.current[0] + (userPos[0] - startPosRef.current[0]) * progress;
-                const lng = startPosRef.current[1] + (userPos[1] - startPosRef.current[1]) * progress;
-                setPosition([lat, lng]);
+                const lat = startLat + (targetLat - startLat) * progress;
+                const lng = startLng + (targetLng - startLng) * progress;
+                markerRef.current?.setLatLng([lat, lng]);
                 animationFrameId = requestAnimationFrame(animate);
             } else {
-                setPosition(userPos); // Arrived
+                markerRef.current?.setLatLng([targetLat, targetLng]);
             }
         };
 
-        animate();
+        animationFrameId = requestAnimationFrame(animate);
 
-        return () => cancelAnimationFrame(animationFrameId);
-    }, [userPos]);
+        return () => {
+            cancelled = true;
+            if (animationFrameId !== null) {
+                cancelAnimationFrame(animationFrameId);
+            }
+        };
+    }, [targetLat, targetLng]);
 
-    if (!position) return null;
-
-    const tractorIcon = L.divIcon({
+    const tractorIcon = useMemo(() => L.divIcon({
         className: 'custom-tractor-icon',
         html: `<div style="position: relative;">
                 <div style="background-color: white; padding: 5px; border-radius: 50%; box-shadow: 0 4px 10px rgba(0,0,0,0.2); border: 3px solid #16a34a; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px;">
@@ -101,10 +104,10 @@ const TractorMarker = ({ userPos }) => {
                </div>`,
         iconSize: [44, 44],
         iconAnchor: [22, 22]
-    });
+    }), [remainingTime]);
 
     return (
-        <Marker position={position} icon={tractorIcon} zIndexOffset={1000}>
+        <Marker ref={markerRef} position={initialPosition} icon={tractorIcon} zIndexOffset={1000}>
         </Marker>
     );
 };
@@ -115,78 +118,148 @@ const GpsMap = ({ activeTrack = null, className = "", externalCenter = null, onL
     const [showGovServices] = useState(true);
 
     const [userLocation, setUserLocation] = useState({ lat: 18.5204, lng: 73.8567, name: 'Pune' }); // Default to Pune
-    const [locating, setLocating] = useState(false);
+    const [locating, setLocating] = useState(
+        () => !externalCenter && typeof navigator !== 'undefined' && 'geolocation' in navigator
+    );
 
-    // Sync with external center if provided
+    const hasManualSelectionRef = useRef(Boolean(externalCenter));
+    const autoLocateStatusRef = useRef(externalCenter ? 'done' : 'idle');
+    const locateRequestRef = useRef(0);
+    const isMountedRef = useRef(false);
+    const onLocationChangeRef = useRef(onLocationChange);
+
     useEffect(() => {
-        if (externalCenter) {
+        onLocationChangeRef.current = onLocationChange;
+    }, [onLocationChange]);
+
+    const extLat = externalCenter?.lat;
+    const extLng = externalCenter?.lng;
+    const extName = externalCenter?.name;
+    const extKey = (typeof extLat === 'number' && typeof extLng === 'number')
+        ? `${extLat},${extLng},${extName || ''}`
+        : null;
+
+    // Adjust local map state directly when externalCenter changes (avoids setState in effect & echo callback)
+    const [prevExtKey, setPrevExtKey] = useState(extKey);
+    if (extKey !== prevExtKey) {
+        setPrevExtKey(extKey);
+        if (extKey !== null) {
             setUserLocation(prev => ({
                 ...prev,
-                lat: externalCenter.lat,
-                lng: externalCenter.lng,
-                name: externalCenter.name || prev.name
+                lat: extLat,
+                lng: extLng,
+                name: extName || prev.name
             }));
+            setLocating(false);
         }
-    }, [externalCenter]);
+    }
 
-    // Notify parent if location changes internally (e.g., general map search)
+    // Track externalCenter updates in refs to invalidate any in-flight GPS requests
     useEffect(() => {
-        if (onLocationChange) {
-            onLocationChange(userLocation);
-        }
-    }, [userLocation, onLocationChange]);
+        if (extKey === null) return;
+        hasManualSelectionRef.current = true;
+        autoLocateStatusRef.current = 'done';
+        locateRequestRef.current += 1;
+    }, [extKey]);
 
-    useEffect(() => {
-        // Auto-locate on mount if no external center
-        if (!externalCenter) {
-            handleLocate();
+    const requestGeolocation = useCallback((isAuto) => {
+        const reqId = ++locateRequestRef.current;
+        if (isAuto) {
+            autoLocateStatusRef.current = 'pending';
         }
+
+        navigator.geolocation.getCurrentPosition(
+            (position) => {
+                if (!isMountedRef.current) {
+                    if (isAuto && reqId === locateRequestRef.current) {
+                        autoLocateStatusRef.current = 'idle';
+                    }
+                    return;
+                }
+                if (reqId !== locateRequestRef.current) return;
+                if (isAuto && hasManualSelectionRef.current) return;
+
+                if (isAuto) autoLocateStatusRef.current = 'done';
+                const next = {
+                    lat: position.coords.latitude,
+                    lng: position.coords.longitude,
+                    name: 'Live Loc'
+                };
+                setUserLocation(next);
+                setLocating(false);
+                onLocationChangeRef.current?.(next);
+            },
+            (error) => {
+                if (!isMountedRef.current) {
+                    if (isAuto && reqId === locateRequestRef.current) {
+                        autoLocateStatusRef.current = 'idle';
+                    }
+                    return;
+                }
+                if (reqId !== locateRequestRef.current) return;
+
+                console.error("GPS Error", error);
+                if (isAuto) autoLocateStatusRef.current = 'done';
+                setLocating(false);
+
+                // Never overwrite a manually selected location with the default Pune fallback
+                if (hasManualSelectionRef.current) {
+                    if (!isAuto) toast.warn("GPS unavailable: Keeping current location");
+                    return;
+                }
+
+                // Fallback to Pune only when no manual selection exists
+                const fallback = { lat: 18.5204, lng: 73.8567, name: 'Pune (Default)' };
+                setUserLocation(fallback);
+                onLocationChangeRef.current?.(fallback);
+                toast.warn("GPS Denied: Using default location");
+            }
+        );
     }, []);
 
+    // StrictMode-safe auto-locate on mount:
+    // - Keeps pending request active across StrictMode cleanup1 -> mount2 so browser GPS runs once
+    // - Ignores callbacks after real unmount (isMountedRef === false)
+    // - Resets autoLocateStatusRef to 'idle' if a callback fires between cleanup1 and mount2
+    useEffect(() => {
+        isMountedRef.current = true;
+        if (
+            !hasManualSelectionRef.current &&
+            autoLocateStatusRef.current === 'idle' &&
+            typeof navigator !== 'undefined' &&
+            'geolocation' in navigator
+        ) {
+            requestGeolocation(true);
+        }
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, [requestGeolocation]);
+
     const handleLocate = () => {
-        setLocating(true);
-        if ('geolocation' in navigator) {
-            navigator.geolocation.getCurrentPosition(
-                (position) => {
-                    setUserLocation({
-                        lat: position.coords.latitude,
-                        lng: position.coords.longitude,
-                        name: 'Live Loc'
-                    });
-                    setLocating(false);
-                },
-                (error) => {
-                    console.error("GPS Error", error);
-                    // Fallback to Pune if denied
-                    setUserLocation({ lat: 18.5204, lng: 73.8567, name: 'Pune (Default)' });
-                    setLocating(false);
-                    toast.warn("GPS Denied: Using default location");
-                }
-            );
-        } else {
+        if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
             setLocating(false);
             toast.error("GPS not supported by browser");
+            return;
         }
+        setLocating(true);
+        requestGeolocation(false);
     };
 
     // Government Service Centers Data (Mock locs relative to center)
-    // We'll generate these slightly offset from the userLocation for demo purposes
-    const [govServices, setGovServices] = useState([]);
-
-    useEffect(() => {
-        // Generate mock points around the user location
+    // Derived via useMemo from userLocation (avoids redundant setState in effect)
+    const govServices = useMemo(() => {
         const baseLat = userLocation.lat;
         const baseLng = userLocation.lng;
 
-        const services = [
+        return [
             { id: 1, name: 'PM-KISAN Center', type: 'pmkisan', icon: IndianRupee, lat: baseLat + 0.002, lng: baseLng + 0.003, color: 'bg-green-600', status: 'Active', info: 'Direct Benefit Transfer Portal' },
             { id: 2, name: 'Krishi Vigyan Kendra', type: 'kvk', icon: Sprout, lat: baseLat - 0.004, lng: baseLng - 0.002, color: 'bg-emerald-600', status: 'Open', info: 'Agricultural Training & Research' },
             { id: 3, name: 'Mandi (APMC)', type: 'mandi', icon: Building2, lat: baseLat + 0.005, lng: baseLng - 0.005, color: 'bg-amber-600', status: 'Trading', info: 'Current MSP: ₹2183/Qtl (Paddy)' },
             { id: 4, name: 'Weather Station', type: 'weather', icon: CloudRain, lat: baseLat - 0.001, lng: baseLng + 0.006, color: 'bg-blue-600', status: 'Live', info: 'Rain Alert: Heavy showers expected' },
             { id: 5, name: 'Soil Testing Lab', type: 'lab', icon: Activity, lat: baseLat + 0.003, lng: baseLng + 0.001, color: 'bg-purple-600', status: 'Open', info: 'Report delivered in 24hrs' },
         ];
-        setGovServices(services);
-    }, [userLocation]);
+    }, [userLocation.lat, userLocation.lng]);
 
 
     const tileLayers = {
@@ -211,7 +284,13 @@ const GpsMap = ({ activeTrack = null, className = "", externalCenter = null, onL
                     <LocationSearch 
                         placeholder="Jump to village/mandi..." 
                         onSelect={(item) => {
-                            setUserLocation({ lat: item.lat, lng: item.lng, name: item.name });
+                            hasManualSelectionRef.current = true;
+                            autoLocateStatusRef.current = 'done';
+                            locateRequestRef.current += 1;
+                            const next = { lat: item.lat, lng: item.lng, name: item.name };
+                            setLocating(false);
+                            setUserLocation(next);
+                            onLocationChangeRef.current?.(next);
                         }}
                         icon={Search}
                         className="shadow-xl"
@@ -288,7 +367,7 @@ const GpsMap = ({ activeTrack = null, className = "", externalCenter = null, onL
                 ))}
 
                 {/* Live Tracking Tractor Marker */}
-                {activeTrack && <TractorMarker userPos={[userLocation.lat, userLocation.lng]} />}
+                {activeTrack && <TractorMarker targetLat={userLocation.lat} targetLng={userLocation.lng} />}
 
             </MapContainer>
 
