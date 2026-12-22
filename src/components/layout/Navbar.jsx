@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bell, Search, Sun, Moon, User, Menu, LogOut, Settings } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useWallet } from '../../context/WalletContext';
+import { subscribeNotifications } from '../../services/notificationService';
 import { Wallet as WalletIcon, Plus, UserCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
@@ -15,6 +16,28 @@ const Navbar = ({ setSidebarOpen }) => {
     const { balance } = useWallet();
     const [showProfileMenu, setShowProfileMenu] = useState(false);
     const [showLangMenu, setShowLangMenu] = useState(false);
+    const [notifState, setNotifState] = useState({ uid: null, hasUnread: false });
+
+    const uid = user?.id || null;
+
+    useEffect(() => {
+        if (!uid) return;
+        const unsubscribe = subscribeNotifications(
+            uid,
+            (items) => {
+                setNotifState({
+                    uid,
+                    hasUnread: items.some((n) => !n.read)
+                });
+            },
+            (err) => {
+                console.error('Navbar notifications error:', err);
+            }
+        );
+        return unsubscribe;
+    }, [uid]);
+
+    const hasUnread = Boolean(uid && notifState.uid === uid && notifState.hasUnread);
 
     const languages = [
         { code: 'en', label: 'English', flag: '🇬🇧' },
@@ -95,10 +118,16 @@ const Navbar = ({ setSidebarOpen }) => {
                 </button>
 
                 <div className="relative">
-                    <button type="button" className="p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors relative">
+                    <Link
+                        to="/notifications"
+                        aria-label="Notifications"
+                        className="block p-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors relative"
+                    >
                         <Bell className="w-5 h-5 text-slate-600 dark:text-slate-400" />
-                        <span className="absolute top-2 right-2.5 w-2 h-2 bg-red-500 rounded-full border-2 border-white dark:border-slate-900"></span>
-                    </button>
+                        {hasUnread && (
+                            <span className="absolute top-2 right-2.5 w-2 h-2 bg-red-500 rounded-full border-2 border-white dark:border-slate-900"></span>
+                        )}
+                    </Link>
                 </div>
 
                 <Link 
