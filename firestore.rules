@@ -77,6 +77,19 @@ rules_version = '2';
 //   - counterpartyId: string (optional, 1..128 chars)
 //   - createdAt: timestamp (required, must equal request.time on create)
 //
+// Collection: notifications
+// Document ID: {notificationId} (Auto-generated ID)
+// Fields:
+//   - userId: string (required, 1..128 chars)
+//   - role: string (required, 'farmer' | 'provider' | 'admin')
+//   - title: string (required, 1..120 chars)
+//   - message: string (required, 1..500 chars)
+//   - type: string (required, 'info' | 'success' | 'warning' | 'error')
+//   - read: bool (required, false on create, mutable by owner)
+//   - link: string (required, 1..100 chars)
+//   - bookingId: string (optional, 1..128 chars; required when created by opposite booking participant)
+//   - createdAt: timestamp (required, must equal request.time on create)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -387,6 +400,32 @@ service cloud.firestore {
              );
     }
 
+    // Validate notification document schema and field bounds on create
+    function isValidNotificationCreate(data) {
+      return data.keys().hasOnly([
+               'userId', 'role', 'title', 'message', 'type', 'read', 'link', 'bookingId', 'createdAt'
+             ]) &&
+             data.keys().hasAll([
+               'userId', 'role', 'title', 'message', 'type', 'read', 'link', 'createdAt'
+             ]) &&
+             data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.role is string && data.role in ['farmer', 'provider', 'admin'] &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 120 &&
+             data.message is string && data.message.size() > 0 && data.message.size() <= 500 &&
+             data.type is string && data.type in ['info', 'success', 'warning', 'error'] &&
+             data.read is bool && data.read == false &&
+             data.link is string && data.link.size() > 0 && data.link.size() <= 100 &&
+             (!('bookingId' in data) || (data.bookingId is string && data.bookingId.size() > 0 && data.bookingId.size() <= 128)) &&
+             data.createdAt == request.time;
+    }
+
+    // Verify caller and target are opposite participants of the post-batch booking (1 getAfter call)
+    function isOtherBookingParticipant(bookingId, callerUid, targetUid) {
+      let b = getAfter(/databases/$(database)/documents/bookings/$(bookingId)).data;
+      return (callerUid == b.farmerId && targetUid == b.providerId) ||
+             (callerUid == b.providerId && targetUid == b.farmerId);
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -479,6 +518,35 @@ service cloud.firestore {
         // Transactions are append-only ledger records
         allow update, delete: if false;
       }
+    }
+
+    match /notifications/{notificationId} {
+      // Only the recipient can read their notifications
+      allow read: if request.auth != null &&
+                     resource.data.userId == request.auth.uid;
+
+      // Recipients or the opposite booking participant (verified via post-batch booking state) can create unread notifications
+      allow create: if request.auth != null &&
+                       isValidNotificationCreate(request.resource.data) &&
+                       (
+                         request.resource.data.userId == request.auth.uid ||
+                         ('bookingId' in request.resource.data &&
+                          isOtherBookingParticipant(
+                            request.resource.data.bookingId,
+                            request.auth.uid,
+                            request.resource.data.userId
+                          ))
+                       );
+
+      // Only the recipient can mark/toggle the 'read' boolean on their notifications
+      allow update: if request.auth != null &&
+                       resource.data.userId == request.auth.uid &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+                       request.resource.data.read is bool;
+
+      // Only the recipient can delete their notifications
+      allow delete: if request.auth != null &&
+                       resource.data.userId == request.auth.uid;
     }
 
     // Default deny catch-all for all other collections and subcollections
