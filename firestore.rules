@@ -30,8 +30,8 @@ rules_version = '2';
 //   - status: string (required, 'Ready' or 'Maintenance')
 //   - location: string (optional, <= 200 chars)
 //   - coordinates: map (optional, keys limited to ['lat', 'lng'] with numeric values)
-//   - rating: number (optional, 0..5)
-//   - reviewsCount: number (optional, >= 0)
+//   - rating: number (optional, 0..5, immutable on update)
+//   - reviewsCount: number (optional, >= 0, immutable on update)
 //   - description: string (required, <= 500 chars)
 //   - img: string (optional, <= 2000 chars)
 //   - createdAt: timestamp (required, must equal request.time on create, immutable)
@@ -47,12 +47,12 @@ rules_version = '2';
 //   - equipmentId: string (required, 1..128 chars, must exist in equipments on create, immutable)
 //   - equipmentName: string (required, 1..100 chars)
 //   - category: string (required, <= 60 chars, immutable)
-//   - amount: number (required, > 0 && <= 1000000, immutable)
+//   - amount: int (required, > 0 && <= 1000000, immutable)
 //   - hours: number (required, > 0 && <= 240, immutable)
 //   - location: string (required, 1..200 chars)
 //   - plotNo: string (required, <= 60 chars)
 //   - status: string (required, 'PENDING' on create; valid transitions only)
-//   - paymentStatus: string (required, 'Pending' on create, <= 60 chars)
+//   - paymentStatus: string (required, 'Pending' on create; allowed: 'Pending' | 'Pay via Wallet' | 'Pay on Delivery' | 'Credit / Pay Later' | 'Paid')
 //   - paymentMode: string or null (required, null on create, 'wallet' | 'cash' | 'credit' | null on update)
 //   - notes: string (required, <= 500 chars)
 //   - createdAt: timestamp (required, must equal request.time on create, immutable)
@@ -61,7 +61,7 @@ rules_version = '2';
 // Collection: wallets
 // Document ID: {uid} (Firebase Auth UID)
 // Fields:
-//   - balance: number (required, 0 on create, >= 0 on update)
+//   - balance: int (required, 0 on create, >= 0 on update)
 //   - updatedAt: timestamp (required, must equal request.time on create and update)
 //   - lastTxId: string (forbidden on create; required on update, 1..160 chars)
 //
@@ -69,7 +69,7 @@ rules_version = '2';
 // Document ID: {txId} (Auto-generated ID for topup/spend, or 'rental_' + bookingId for rentals)
 // Fields:
 //   - type: string (required, 'credit' | 'debit')
-//   - amount: number (required, > 0 && <= 1000000; <= 10000 for topup)
+//   - amount: int (required, > 0 && <= 1000000; <= 10000 for topup)
 //   - title: string (required, 1..100 chars)
 //   - category: string (required, 'topup' | 'rental' | 'market' | 'logistics' | 'payout')
 //   - status: string (required, 'Success')
@@ -182,10 +182,11 @@ service cloud.firestore {
              data.farmerPhone is string && data.farmerPhone.size() <= 20 &&
              data.category is string && data.category.size() <= 60 &&
              data.plotNo is string && data.plotNo.size() <= 60 &&
-             data.paymentStatus is string && data.paymentStatus.size() <= 60 &&
+             data.paymentStatus is string &&
+             data.paymentStatus in ['Pending', 'Pay via Wallet', 'Pay on Delivery', 'Credit / Pay Later', 'Paid'] &&
              data.location is string && data.location.size() > 0 && data.location.size() <= 200 &&
              data.notes is string && data.notes.size() <= 500 &&
-             (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 1000000 &&
+             data.amount is int && data.amount > 0 && data.amount <= 1000000 &&
              (data.hours is int || data.hours is float) && data.hours > 0 && data.hours <= 240 &&
              data.status is string &&
              data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'IN PROGRESS', 'COMPLETED'] &&
@@ -245,8 +246,7 @@ service cloud.firestore {
                 data.paymentMode is string &&
                 data.paymentMode in ['wallet', 'cash', 'credit'] &&
                 data.paymentStatus is string &&
-                data.paymentStatus.size() > 0 &&
-                data.paymentStatus.size() <= 60) ||
+                data.paymentStatus in ['Pending', 'Pay via Wallet', 'Pay on Delivery', 'Credit / Pay Later']) ||
                // c) Farmer or provider ACCEPTED -> 'IN PROGRESS'
                ((request.auth.uid == prev.farmerId || request.auth.uid == prev.providerId) &&
                 prev.status == 'ACCEPTED' &&
@@ -272,7 +272,7 @@ service cloud.firestore {
     function isValidWalletCreate(data) {
       return data.keys().hasOnly(['balance', 'updatedAt']) &&
              data.keys().hasAll(['balance', 'updatedAt']) &&
-             (data.balance is int || data.balance is float) &&
+             data.balance is int &&
              data.balance == 0 &&
              data.updatedAt == request.time;
     }
@@ -326,7 +326,7 @@ service cloud.firestore {
       return request.auth != null &&
              data.keys().hasOnly(['balance', 'updatedAt', 'lastTxId']) &&
              data.keys().hasAll(['balance', 'updatedAt', 'lastTxId']) &&
-             (data.balance is int || data.balance is float) &&
+             data.balance is int &&
              data.balance >= 0 &&
              data.updatedAt == request.time &&
              data.lastTxId is string &&
@@ -356,7 +356,7 @@ service cloud.firestore {
              data.keys().hasAll(['type', 'amount', 'title', 'category', 'status', 'createdAt']) &&
              data.type is string &&
              data.type in ['credit', 'debit'] &&
-             (data.amount is int || data.amount is float) &&
+             data.amount is int &&
              data.amount > 0 &&
              data.amount <= 1000000 &&
              data.title is string &&
@@ -419,11 +419,13 @@ service cloud.firestore {
                        request.resource.data.createdAt == request.time &&
                        isValidEquipment(request.resource.data);
 
-      // Only the equipment owner can update, keeping ownerId and createdAt immutable and schema valid
+      // Only the equipment owner can update, keeping ownerId, createdAt, rating, and reviewsCount immutable and schema valid
       allow update: if request.auth != null &&
                        resource.data.ownerId == request.auth.uid &&
                        request.resource.data.ownerId == resource.data.ownerId &&
                        request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.get('rating', null) == resource.data.get('rating', null) &&
+                       request.resource.data.get('reviewsCount', null) == resource.data.get('reviewsCount', null) &&
                        isValidEquipment(request.resource.data);
 
       // Only the equipment owner can delete their listing
