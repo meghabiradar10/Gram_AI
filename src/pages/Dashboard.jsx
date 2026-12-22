@@ -34,7 +34,6 @@ import { bookings } from '../data/mockDB';
 import {
     subscribeProviderBookings,
     updateBookingStatus,
-    completeBooking,
     normalizeBookingStatus,
     getBookingStatusLabel
 } from '../services/bookingService';
@@ -329,8 +328,12 @@ const ProviderDash = ({ user, loading, navigate }) => {
     const pendingJobsCount = providerBookings
         .filter(b => {
             const st = normalizeBookingStatus(b.status);
-            return st === 'PENDING' || st === 'IN PROGRESS';
+            return st === 'PENDING' || st === 'IN PROGRESS' || st === 'WORK FINISHED';
         }).length;
+
+    const liveSelectedBooking = selectedBooking
+        ? (providerBookings.find(b => b.id === selectedBooking.id) || selectedBooking)
+        : null;
 
     const activeUnitsCount = providerEquipments.filter(e => e.availability).length;
 
@@ -366,22 +369,17 @@ const ProviderDash = ({ user, loading, navigate }) => {
     const handleQuickStatus = async (bookingId, status, bookingObj) => {
         if (updatingBooking) return;
         const normalizedTarget = normalizeBookingStatus(status);
-        if (normalizedTarget === 'COMPLETED' && bookingObj?.paymentMode === 'wallet') {
-            toast.info('Farmer completes wallet-paid bookings directly upon work finish.');
+        if (normalizedTarget === 'COMPLETED') {
+            toast.info('Farmer confirms completion after work is marked finished.');
+            return;
+        }
+        if (normalizedTarget === 'IN PROGRESS' && !['wallet', 'cash', 'credit'].includes(bookingObj?.paymentMode)) {
+            toast.info('Waiting for farmer to select a payment method before starting work.');
             return;
         }
         setUpdatingBooking(true);
         try {
-            if (normalizedTarget === 'COMPLETED') {
-                const mode = bookingObj?.paymentMode === 'credit' ? 'credit' : 'cash';
-                const payStatus = mode === 'credit' ? 'Credit / Pay Later' : 'Pay on Delivery';
-                await completeBooking(bookingId, {
-                    paymentStatus: payStatus,
-                    paymentMode: mode
-                });
-            } else {
-                await updateBookingStatus(bookingId, normalizedTarget);
-            }
+            await updateBookingStatus(bookingId, normalizedTarget);
             toast.success(`Booking status updated to ${getBookingStatusLabel(normalizedTarget)}`);
         } catch (err) {
             toast.error(err?.message || 'Failed to update booking status');
@@ -496,6 +494,8 @@ const ProviderDash = ({ user, loading, navigate }) => {
                                             className={`text-[10px] font-black uppercase ${
                                                 normStatus === 'COMPLETED'
                                                     ? 'text-green-600'
+                                                    : normStatus === 'WORK FINISHED'
+                                                    ? 'text-purple-600'
                                                     : normStatus === 'IN PROGRESS'
                                                     ? 'text-blue-600'
                                                     : normStatus === 'ACCEPTED'
@@ -530,11 +530,11 @@ const ProviderDash = ({ user, loading, navigate }) => {
                                         )}
                                         {normStatus === 'ACCEPTED' && (
                                             <button
-                                                disabled={updatingBooking}
+                                                disabled={updatingBooking || !['wallet', 'cash', 'credit'].includes(b.paymentMode)}
                                                 onClick={() => handleQuickStatus(b.id, 'IN PROGRESS', b)}
-                                                className="px-3 py-1.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all disabled:opacity-60"
+                                                className="px-3 py-1.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
                                             >
-                                                Start
+                                                {['wallet', 'cash', 'credit'].includes(b.paymentMode) ? 'Start' : 'Awaiting Payment'}
                                             </button>
                                         )}
                                         <button
@@ -553,7 +553,7 @@ const ProviderDash = ({ user, loading, navigate }) => {
             </div>
 
             {/* Quick Manage Modal on Dashboard */}
-            {selectedBooking && (
+            {liveSelectedBooking && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
                     <div
                         className="absolute inset-0 bg-black/60 backdrop-blur-sm"
@@ -573,27 +573,27 @@ const ProviderDash = ({ user, loading, navigate }) => {
                         <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl space-y-2 text-sm">
                             <p className="flex justify-between">
                                 <span className="text-slate-400">Farmer:</span>
-                                <span className="font-bold">{selectedBooking.farmerName}</span>
+                                <span className="font-bold">{liveSelectedBooking.farmerName}</span>
                             </p>
                             <p className="flex justify-between">
                                 <span className="text-slate-400">Phone:</span>
-                                <span className="font-bold">{selectedBooking.farmerPhone || 'N/A'}</span>
+                                <span className="font-bold">{liveSelectedBooking.farmerPhone || 'N/A'}</span>
                             </p>
                             <p className="flex justify-between">
                                 <span className="text-slate-400">Equipment:</span>
-                                <span className="font-bold">{selectedBooking.equipmentName}</span>
+                                <span className="font-bold">{liveSelectedBooking.equipmentName}</span>
                             </p>
                             <p className="flex justify-between">
                                 <span className="text-slate-400">Location:</span>
-                                <span className="font-bold">{selectedBooking.location}</span>
+                                <span className="font-bold">{liveSelectedBooking.location}</span>
                             </p>
                             <p className="flex justify-between">
                                 <span className="text-slate-400">Current Status:</span>
-                                <span className="font-bold text-primary-600 uppercase">{getBookingStatusLabel(selectedBooking.status)}</span>
+                                <span className="font-bold text-primary-600 uppercase">{getBookingStatusLabel(liveSelectedBooking.status)}</span>
                             </p>
                             <p className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700">
                                 <span className="font-bold">Total Amount:</span>
-                                <span className="font-black text-green-600 text-base">₹{selectedBooking.amount}</span>
+                                <span className="font-black text-green-600 text-base">₹{liveSelectedBooking.amount}</span>
                             </p>
                         </div>
 
@@ -601,32 +601,35 @@ const ProviderDash = ({ user, loading, navigate }) => {
                             <p className="text-xs font-bold text-slate-400 uppercase">Change Status:</p>
                             <div className="grid grid-cols-2 gap-2">
                                 {(() => {
-                                    const current = normalizeBookingStatus(selectedBooking.status);
+                                    const current = normalizeBookingStatus(liveSelectedBooking.status);
+                                    const hasPaymentMode = ['wallet', 'cash', 'credit'].includes(liveSelectedBooking.paymentMode);
                                     const nextOptions = current === 'PENDING'
                                         ? ['ACCEPTED', 'REJECTED']
                                         : current === 'ACCEPTED'
                                         ? ['IN PROGRESS']
                                         : current === 'IN PROGRESS'
-                                        ? ['COMPLETED']
+                                        ? ['WORK FINISHED']
                                         : [];
                                     if (nextOptions.length === 0) {
                                         return (
                                             <p className="col-span-2 text-xs text-slate-400">
-                                                No further transitions available for {getBookingStatusLabel(current)} bookings.
+                                                {current === 'WORK FINISHED'
+                                                    ? 'Awaiting farmer confirmation and payment.'
+                                                    : `No further transitions available for ${getBookingStatusLabel(current)} bookings.`}
                                             </p>
                                         );
                                     }
                                     return nextOptions.map((st) => (
                                         <button
                                             key={st}
-                                            disabled={updatingBooking}
+                                            disabled={updatingBooking || (st === 'IN PROGRESS' && !hasPaymentMode)}
                                             onClick={() => {
-                                                handleQuickStatus(selectedBooking.id, st, selectedBooking);
+                                                handleQuickStatus(liveSelectedBooking.id, st, liveSelectedBooking);
                                                 setSelectedBooking(null);
                                             }}
-                                            className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-primary-50 dark:hover:bg-primary-950/20 text-xs font-bold transition-all text-center disabled:opacity-60"
+                                            className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-primary-50 dark:hover:bg-primary-950/20 text-xs font-bold transition-all text-center disabled:opacity-60 disabled:cursor-not-allowed"
                                         >
-                                            Mark {getBookingStatusLabel(st)}
+                                            {st === 'IN PROGRESS' && !hasPaymentMode ? 'Awaiting Payment Choice' : `Mark ${getBookingStatusLabel(st)}`}
                                         </button>
                                     ));
                                 })()}

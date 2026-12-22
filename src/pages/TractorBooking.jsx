@@ -13,7 +13,6 @@ import { useAuth } from '../context/AuthContext';
 import {
     createBooking,
     subscribeBooking,
-    updateBookingStatus,
     updateBookingPayment,
     completeBooking
 } from '../services/bookingService';
@@ -53,14 +52,15 @@ const t_ui = {
         arriving: 'Tractor is Arriving!', eta: 'ETA', dist: 'Distance', complete: 'Service Completed!',
         download: 'Download Receipt', bookNew: 'Book New Service', report: 'Report Issue',
         joining: 'Joining nearest tractor group...', groupActive: 'Group Active: 4 Neighbors Online',
-        serviceStarted: 'Service Started', workProgress: 'Field Work Progress', minsLeft: 'min left',
+        serviceStarted: 'Service Started', workProgress: 'Field Work Progress (Demo)', minsLeft: 'min left (Demo)',
         loc_fixed: '📍 GPS Tracking Active', callFeedbackTitle: 'Call Feedback', didPickUp: 'Did the provider pick up?',
         isComing: 'Is Raju Bhai coming?', driverStatus: 'Driver Status', coming: 'Yes, Coming',
         notPicking: 'Not Picking Up', busy: 'Busy / Out of reach', lateReply: 'Asked to wait longer',
         submit: 'Submit Feedback',
-        startWorkPrompt: 'Only start when provider reaches your field',
-        finishWorkPrompt: 'Tap Finish when the work in your plot is complete',
-        startWorkBtn: 'Start Work Now →',
+        waitingStart: 'Waiting for provider to start work',
+        waitingWorkFinish: 'Waiting for provider to mark work finished',
+        workFinishedTitle: 'Work Finished — Confirm Completion',
+        finishWorkPrompt: 'Tap Finish & Confirm to complete booking and settle payment',
         finishWorkBtn: 'Finish & Confirm Work',
         landSize: 'Land Size',
         acre: 'Acre',
@@ -93,14 +93,15 @@ const t_ui = {
         arriving: 'ट्रॅक्टर येत आहे!', eta: 'वेळ', dist: 'अंतर', complete: 'सेवा पूर्ण झाली!',
         download: 'पावती डाउनलोड करा', bookNew: 'नवीन सेवा बुक करा', report: 'तक्रार नोंदवा',
         joining: 'जवळच्या ट्रॅक्टर गटात सामील होत आहे...', groupActive: 'गट सक्रिय: ४ शेजारी ऑनलाइन',
-        serviceStarted: 'सेवा सुरू झाली', workProgress: 'कामानती प्रगती', minsLeft: 'मिनिटे शिल्लक',
+        serviceStarted: 'सेवा सुरू झाली', workProgress: 'कामाची प्रगती (डेमो)', minsLeft: 'मिनिटे शिल्लक (डेमो)',
         loc_fixed: '📍 जीपीएस ट्रॅकिंग सक्रिय', callFeedbackTitle: 'कॉल फीडबॅक', didPickUp: 'पुरवठादाराने कॉल उचलला का?',
         isComing: 'राजू पाटील येत आहेत का?', driverStatus: 'ड्रायव्हरची स्थिती', coming: 'हो, येत आहेत',
         notPicking: 'उचलत नाही', busy: 'व्यस्त / पोहोचबाहेर', lateReply: 'काही वेळ थांबण्यास सांगितले',
         submit: 'फीडबॅक द्या',
-        startWorkPrompt: 'पुरवठादार शेतात पोहोचल्यावरच काम सुरू करा',
-        finishWorkPrompt: 'जेव्हा तुमच्या प्लॉटमधील काम पूर्ण होईल तेव्हा फिनिश दाबा',
-        startWorkBtn: 'आता काम सुरू करा →',
+        waitingStart: 'पुरवठादाराने काम सुरू करण्याची प्रतीक्षा आहे',
+        waitingWorkFinish: 'पुरवठादाराने काम पूर्ण झाल्याचे नोंदवण्याची प्रतीक्षा आहे',
+        workFinishedTitle: 'काम पूर्ण झाले — खात्री करा',
+        finishWorkPrompt: 'बुकिंग पूर्ण करण्यासाठी आणि पेमेंटसाठी खालील बटण दाबा',
         finishWorkBtn: 'काम पूर्ण करा आणि खात्री करा',
         landSize: 'जमीन क्षेत्र',
         acre: 'एकर',
@@ -305,12 +306,21 @@ const TractorBooking = () => {
 
     const handleFinishWork = async () => {
         if (saving || !activeBookingId) return;
+        if (bookingStatusRef.current !== 'WORK FINISHED') {
+            toast.info(l.waitingWorkFinish);
+            return;
+        }
+        const storedMode = activeBooking?.paymentMode;
+        if (!['wallet', 'cash', 'credit'].includes(storedMode)) {
+            toast.error('Booking payment mode is missing. Please refresh and try again.');
+            return;
+        }
         const machineTitle = (selectedMachine?.name && getVal(selectedMachine.name)) || 'Tractor';
-        const targetProviderId = selectedMachine?.providerId;
+        const targetProviderId = activeBooking?.providerId || selectedMachine?.providerId;
 
         setSaving(true);
         try {
-            if (paymentMode === 'wallet') {
+            if (storedMode === 'wallet') {
                 // Atomic transaction: debit farmer, credit provider, write rental_<bookingId> txs, complete booking
                 const paid = await payForRental({
                     farmerId: user?.id,
@@ -320,13 +330,7 @@ const TractorBooking = () => {
                 });
                 if (!paid) return;
             } else {
-                const payStatusDesc = paymentMode === 'cash' ? 'Pay on Delivery' : 'Credit / Pay Later';
-                if (bookingStatusRef.current !== 'COMPLETED') {
-                    await completeBooking(activeBookingId, {
-                        paymentStatus: payStatusDesc,
-                        paymentMode
-                    });
-                }
+                await completeBooking(activeBookingId);
             }
 
             setStage('completed');
@@ -368,9 +372,12 @@ const TractorBooking = () => {
             (curr) => {
                 if (!curr) return;
                 setActiveBooking(curr);
+                if (['wallet', 'cash', 'credit'].includes(curr.paymentMode)) {
+                    setPaymentMode(curr.paymentMode);
+                }
                 if (!curr.status) return;
                 const norm = curr.status;
-                if (norm === 'IN PROGRESS') {
+                if (norm === 'IN PROGRESS' || norm === 'WORK FINISHED') {
                     setStage('inprogress');
                 } else if (norm === 'COMPLETED') {
                     setStage('completed');
@@ -388,6 +395,8 @@ const TractorBooking = () => {
                     setBookingStatus(norm);
                     if (norm === 'ACCEPTED') {
                         toast.success(l.requestAccepted);
+                    } else if (norm === 'WORK FINISHED') {
+                        toast.info(l.workFinishedTitle);
                     }
                 }
             },
@@ -397,7 +406,7 @@ const TractorBooking = () => {
         );
 
         return unsubscribe;
-    }, [activeBookingId, l.requestAccepted, l.requestRejected]);
+    }, [activeBookingId, l.requestAccepted, l.requestRejected, l.workFinishedTitle]);
 
     useEffect(() => {
         if (stage === 'inprogress') {
@@ -518,21 +527,6 @@ const TractorBooking = () => {
             setStage('arriving');
         } catch (err) {
             toast.error(err?.message || 'Failed to save payment method');
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    const handleStartWork = async () => {
-        if (saving || !activeBookingId || bookingStatusRef.current === 'IN PROGRESS') return;
-        setSaving(true);
-        try {
-            await updateBookingStatus(activeBookingId, 'IN PROGRESS');
-            bookingStatusRef.current = 'IN PROGRESS';
-            setBookingStatus('IN PROGRESS');
-            setStage('inprogress');
-        } catch (err) {
-            toast.error(err?.message || 'Failed to start service');
         } finally {
             setSaving(false);
         }
@@ -986,7 +980,7 @@ const TractorBooking = () => {
                             </div>
                             <div className="flex justify-between text-slate-500 font-medium">
                                 <span>Payment Mode:</span>
-                                <span className="font-bold text-slate-800 dark:text-slate-200">{paymentMode === 'wallet' ? l.walletPay : paymentMode === 'cash' ? l.cashUPI : l.kisanCredit}</span>
+                                <span className="font-bold text-slate-800 dark:text-slate-200">{(activeBooking?.paymentMode || paymentMode) === 'wallet' ? l.walletPay : (activeBooking?.paymentMode || paymentMode) === 'cash' ? l.cashUPI : l.kisanCredit}</span>
                             </div>
                             <div className="flex justify-between text-slate-500 font-medium pt-1 border-t border-slate-200 dark:border-slate-700">
                                 <span>Total Charge:</span>
@@ -994,14 +988,9 @@ const TractorBooking = () => {
                             </div>
                         </div>
 
-                        <p className="text-[10px] text-slate-400 font-bold mb-3 px-1 text-center italic">{l.startWorkPrompt}</p>
-                        <button
-                            disabled={saving || bookingStatus === 'IN PROGRESS'}
-                            onClick={handleStartWork}
-                            className="w-full py-3.5 bg-green-500 text-white rounded-2xl font-black text-sm shadow-xl hover:bg-green-600 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
-                        >
-                            {saving ? 'Starting...' : bookingStatus === 'IN PROGRESS' ? l.serviceStarted : l.startWorkBtn}
-                        </button>
+                        <div className="w-full py-3.5 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 rounded-2xl font-black text-xs text-center flex items-center justify-center gap-2">
+                            <Loader2 className="w-4 h-4 animate-spin" /> {l.waitingStart}
+                        </div>
 
                         {/* Call Feedback Modal Layer */}
                         <AnimatePresence>
@@ -1040,16 +1029,29 @@ const TractorBooking = () => {
                 {stage === 'inprogress' && (
                     <SlidePanel>
                         <div className="flex items-center justify-between mb-4">
-                            <div className="flex items-center gap-2">
-                                <button onClick={() => setStage('arriving')} className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full"><ArrowRight className="w-4 h-4 rotate-180" /></button>
-                                <h3 className="text-lg font-black text-orange-500">{l.serviceStarted}</h3>
-                            </div>
-                            <Timer className="w-5 h-5 text-orange-500 animate-spin" />
+                            <h3 className={`text-lg font-black ${bookingStatus === 'WORK FINISHED' ? 'text-purple-600' : 'text-orange-500'}`}>
+                                {bookingStatus === 'WORK FINISHED' ? l.workFinishedTitle : l.serviceStarted}
+                            </h3>
+                            {bookingStatus === 'WORK FINISHED'
+                                ? <CheckCircle2 className="w-5 h-5 text-purple-600" />
+                                : <Timer className="w-5 h-5 text-orange-500 animate-spin" />}
                         </div>
                         <div className="mb-5"><div className="flex justify-between mb-2"><span className="text-[10px] font-black">{l.workProgress}: {workProgress}%</span><span className="text-[10px] font-bold text-orange-500">~20 {l.minsLeft}</span></div>
                             <div className="h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden"><motion.div className="h-full bg-green-500" animate={{ width: `${workProgress}%` }} /></div></div>
-                        <p className="text-[10px] text-slate-400 font-bold mb-3 px-1 text-center italic">{l.finishWorkPrompt}</p>
-                        <button disabled={saving} onClick={handleFinishWork} className="w-full py-3.5 bg-green-500 text-white rounded-2xl font-black text-sm disabled:opacity-60">{saving ? 'Completing...' : l.finishWorkBtn}</button>
+                        <p className="text-[10px] text-slate-400 font-bold mb-3 px-1 text-center italic">
+                            {bookingStatus === 'WORK FINISHED' ? l.finishWorkPrompt : l.waitingWorkFinish}
+                        </p>
+                        <button
+                            disabled={saving || bookingStatus !== 'WORK FINISHED'}
+                            onClick={handleFinishWork}
+                            className="w-full py-3.5 bg-green-500 text-white rounded-2xl font-black text-sm disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                            {saving
+                                ? 'Completing...'
+                                : bookingStatus === 'WORK FINISHED'
+                                ? l.finishWorkBtn
+                                : l.waitingWorkFinish}
+                        </button>
                     </SlidePanel>
                 )}
 

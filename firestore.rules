@@ -51,7 +51,7 @@ rules_version = '2';
 //   - hours: number (required, > 0 && <= 240, immutable)
 //   - location: string (required, 1..200 chars)
 //   - plotNo: string (required, <= 60 chars)
-//   - status: string (required, 'PENDING' on create; valid transitions only)
+//   - status: string (required, 'PENDING' on create; PENDING -> ACCEPTED/REJECTED -> IN PROGRESS -> WORK FINISHED -> COMPLETED)
 //   - paymentStatus: string (required, 'Pending' on create; allowed: 'Pending' | 'Pay via Wallet' | 'Pay on Delivery' | 'Credit / Pay Later' | 'Paid')
 //   - paymentMode: string or null (required, null on create, 'wallet' | 'cash' | 'credit' | null on update)
 //   - notes: string (required, <= 500 chars)
@@ -202,7 +202,7 @@ service cloud.firestore {
              data.amount is int && data.amount > 0 && data.amount <= 1000000 &&
              (data.hours is int || data.hours is float) && data.hours > 0 && data.hours <= 240 &&
              data.status is string &&
-             data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'IN PROGRESS', 'COMPLETED'] &&
+             data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'IN PROGRESS', 'WORK FINISHED', 'COMPLETED'] &&
              (data.paymentMode == null || (data.paymentMode is string && data.paymentMode in ['wallet', 'cash', 'credit'])) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
@@ -223,14 +223,38 @@ service cloud.firestore {
              get(/databases/$(database)/documents/equipments/$(data.equipmentId)).data.ownerId == data.providerId;
     }
 
-    // Verify farmer's rental debit transaction in the same batch/transaction (1 getAfter call)
-    function isValidFarmerRentalDebitTx(farmerId, providerId, bookingId, expectedAmount) {
-      let fTx = getAfter(/databases/$(database)/documents/wallets/$(farmerId)/transactions/$('rental_' + bookingId)).data;
-      return fTx.type == 'debit' &&
+    // Verify complete atomic dual-wallet rental settlement in the same transaction
+    // (9 let bindings — max 10; 2 exists + 2 get + 4 getAfter calls, paths shared with wallet/tx rules)
+    function isValidRentalSettlement(farmerId, providerId, bookingId, expectedAmount) {
+      let txId = 'rental_' + bookingId;
+      let fTxPath = /databases/$(database)/documents/wallets/$(farmerId)/transactions/$(txId);
+      let pTxPath = /databases/$(database)/documents/wallets/$(providerId)/transactions/$(txId);
+      let fTx = getAfter(fTxPath).data;
+      let pTx = getAfter(pTxPath).data;
+      let fBefore = get(/databases/$(database)/documents/wallets/$(farmerId)).data;
+      let fAfter = getAfter(/databases/$(database)/documents/wallets/$(farmerId)).data;
+      let pBefore = get(/databases/$(database)/documents/wallets/$(providerId)).data;
+      let pAfter = getAfter(/databases/$(database)/documents/wallets/$(providerId)).data;
+      return !exists(fTxPath) &&
+             !exists(pTxPath) &&
+             fTx.createdAt == request.time &&
+             pTx.createdAt == request.time &&
+             fTx.type == 'debit' &&
              fTx.category == 'rental' &&
              fTx.bookingId == bookingId &&
              fTx.counterpartyId == providerId &&
-             fTx.amount == expectedAmount;
+             fTx.amount == expectedAmount &&
+             pTx.type == 'credit' &&
+             pTx.category == 'rental' &&
+             pTx.bookingId == bookingId &&
+             pTx.counterpartyId == farmerId &&
+             pTx.amount == expectedAmount &&
+             fBefore.balance is int && fBefore.balance >= 0 &&
+             pBefore.balance is int && pBefore.balance >= 0 &&
+             (fBefore.balance - fAfter.balance) == expectedAmount &&
+             (pAfter.balance - pBefore.balance) == expectedAmount &&
+             fAfter.lastTxId == txId &&
+             pAfter.lastTxId == txId;
     }
 
     // Validate booking immutable fields and allowed state transitions on update
@@ -256,27 +280,36 @@ service cloud.firestore {
                 prev.status == 'ACCEPTED' &&
                 data.status == 'ACCEPTED' &&
                 data.diff(prev).affectedKeys().hasOnly(['paymentMode', 'paymentStatus', 'updatedAt']) &&
-                data.paymentMode is string &&
-                data.paymentMode in ['wallet', 'cash', 'credit'] &&
-                data.paymentStatus is string &&
-                data.paymentStatus in ['Pending', 'Pay via Wallet', 'Pay on Delivery', 'Credit / Pay Later']) ||
-               // c) Farmer or provider ACCEPTED -> 'IN PROGRESS'
-               ((request.auth.uid == prev.farmerId || request.auth.uid == prev.providerId) &&
+                (
+                  (data.paymentMode == 'wallet' && data.paymentStatus == 'Pay via Wallet') ||
+                  (data.paymentMode == 'cash' && data.paymentStatus == 'Pay on Delivery') ||
+                  (data.paymentMode == 'credit' && data.paymentStatus == 'Credit / Pay Later')
+                )) ||
+               // c) Provider only: ACCEPTED -> 'IN PROGRESS' (requires valid paymentMode selected first)
+               (request.auth.uid == prev.providerId &&
                 prev.status == 'ACCEPTED' &&
+                prev.paymentMode is string &&
+                prev.paymentMode in ['wallet', 'cash', 'credit'] &&
                 data.status == 'IN PROGRESS' &&
                 data.diff(prev).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-               // d) 'IN PROGRESS' -> 'COMPLETED' (wallet payment tied to farmer debit tx, or cash/credit)
-               (prev.status == 'IN PROGRESS' &&
+               // d) Provider only: 'IN PROGRESS' -> 'WORK FINISHED'
+               (request.auth.uid == prev.providerId &&
+                prev.status == 'IN PROGRESS' &&
+                data.status == 'WORK FINISHED' &&
+                data.diff(prev).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+               // e) Farmer only: 'WORK FINISHED' -> 'COMPLETED' (paymentMode locked; exact paymentStatus per mode)
+               (request.auth.uid == prev.farmerId &&
+                prev.status == 'WORK FINISHED' &&
                 data.status == 'COMPLETED' &&
-                data.diff(prev).affectedKeys().hasOnly(['status', 'paymentStatus', 'paymentMode', 'updatedAt']) &&
+                data.diff(prev).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt']) &&
                 (
-                  (request.auth.uid == prev.farmerId &&
+                  (prev.paymentMode == 'wallet' &&
                    data.paymentStatus == 'Paid' &&
-                   data.paymentMode == 'wallet' &&
-                   isValidFarmerRentalDebitTx(prev.farmerId, prev.providerId, bookingId, prev.amount)) ||
-                  ((request.auth.uid == prev.farmerId || request.auth.uid == prev.providerId) &&
-                   data.paymentStatus in ['Pay on Delivery', 'Credit / Pay Later'] &&
-                   data.paymentMode in ['cash', 'credit'])
+                   isValidRentalSettlement(prev.farmerId, prev.providerId, bookingId, prev.amount)) ||
+                  (prev.paymentMode == 'cash' &&
+                   data.paymentStatus == 'Pay on Delivery') ||
+                  (prev.paymentMode == 'credit' &&
+                   data.paymentStatus == 'Credit / Pay Later')
                 ))
              );
     }
@@ -290,25 +323,35 @@ service cloud.firestore {
              data.updatedAt == request.time;
     }
 
-    // Verify owner top-up transaction matches wallet balance delta (1 getAfter call)
+    // Verify owner top-up transaction is newly created in this batch and matches balance delta (1 exists + 1 getAfter call)
     function isValidWalletTopupTx(uid, txId, delta) {
-      let tx = getAfter(/databases/$(database)/documents/wallets/$(uid)/transactions/$(txId)).data;
-      return tx.type == 'credit' &&
+      let txPath = /databases/$(database)/documents/wallets/$(uid)/transactions/$(txId);
+      let tx = getAfter(txPath).data;
+      return !exists(txPath) &&
+             tx.createdAt == request.time &&
+             tx.type == 'credit' &&
              tx.category == 'topup' &&
              tx.amount == delta;
     }
 
-    // Verify owner debit transaction matches wallet balance delta (1 getAfter call)
+    // Verify owner debit transaction is newly created in this batch and matches balance delta (1 exists + 1 getAfter call)
     function isValidWalletDebitTx(uid, txId, delta) {
-      let tx = getAfter(/databases/$(database)/documents/wallets/$(uid)/transactions/$(txId)).data;
-      return tx.type == 'debit' &&
+      let txPath = /databases/$(database)/documents/wallets/$(uid)/transactions/$(txId);
+      let tx = getAfter(txPath).data;
+      return !exists(txPath) &&
+             tx.createdAt == request.time &&
+             tx.type == 'debit' &&
              tx.amount == delta;
     }
 
-    // Verify completed wallet booking state after batch/transaction (1 getAfter call)
-    function isValidBookingAfterForRental(bookingId, providerUid, farmerUid, expectedAmount) {
-      let bAfter = getAfter(/databases/$(database)/documents/bookings/$(bookingId)).data;
-      return bAfter.status == 'COMPLETED' &&
+    // Verify booking transitions WORK FINISHED (wallet) -> COMPLETED (Paid/wallet) in this batch (1 get + 1 getAfter call)
+    function isValidBookingBeforeAndAfterForRental(bookingId, providerUid, farmerUid, expectedAmount) {
+      let bPath = /databases/$(database)/documents/bookings/$(bookingId);
+      let bBefore = get(bPath).data;
+      let bAfter = getAfter(bPath).data;
+      return bBefore.status == 'WORK FINISHED' &&
+             bBefore.paymentMode == 'wallet' &&
+             bAfter.status == 'COMPLETED' &&
              bAfter.paymentStatus == 'Paid' &&
              bAfter.paymentMode == 'wallet' &&
              bAfter.providerId == providerUid &&
@@ -316,22 +359,28 @@ service cloud.firestore {
              bAfter.amount == expectedAmount;
     }
 
-    // Verify farmer-initiated rental credit on provider's wallet (1 get + 3 getAfter calls)
+    // Verify farmer-initiated rental credit on provider's wallet (1 exists + 2 get + 3 getAfter calls)
     function isValidProviderRentalCredit(providerUid, farmerUid, txId, delta) {
-      let pTx = getAfter(/databases/$(database)/documents/wallets/$(providerUid)/transactions/$(txId)).data;
+      let pTxPath = /databases/$(database)/documents/wallets/$(providerUid)/transactions/$(txId);
+      let pTx = getAfter(pTxPath).data;
       let fBefore = get(/databases/$(database)/documents/wallets/$(farmerUid)).data;
       let fAfter = getAfter(/databases/$(database)/documents/wallets/$(farmerUid)).data;
-      return pTx.type == 'credit' &&
+      return !exists(pTxPath) &&
+             pTx.createdAt == request.time &&
+             pTx.type == 'credit' &&
              pTx.category == 'rental' &&
+             'counterpartyId' in pTx &&
+             pTx.counterpartyId == farmerUid &&
              'bookingId' in pTx &&
              pTx.bookingId is string &&
              pTx.bookingId.size() > 0 &&
              pTx.bookingId.size() <= 128 &&
              txId == 'rental_' + pTx.bookingId &&
              pTx.amount == delta &&
+             fBefore.balance is int && fBefore.balance >= 0 &&
              (fBefore.balance - fAfter.balance) == delta &&
              fAfter.lastTxId == 'rental_' + pTx.bookingId &&
-             isValidBookingAfterForRental(pTx.bookingId, providerUid, farmerUid, delta);
+             isValidBookingBeforeAndAfterForRental(pTx.bookingId, providerUid, farmerUid, delta);
     }
 
     // Validate wallet update schema and 3 allowed mutation paths
@@ -339,6 +388,8 @@ service cloud.firestore {
       return request.auth != null &&
              data.keys().hasOnly(['balance', 'updatedAt', 'lastTxId']) &&
              data.keys().hasAll(['balance', 'updatedAt', 'lastTxId']) &&
+             prev.balance is int &&
+             prev.balance >= 0 &&
              data.balance is int &&
              data.balance >= 0 &&
              data.updatedAt == request.time &&
@@ -386,17 +437,26 @@ service cloud.firestore {
                (request.auth.uid == uid &&
                 ((data.type == 'credit' && data.category == 'topup' && data.amount <= 10000) ||
                  (data.type == 'debit' && data.category in ['rental', 'market', 'logistics', 'payout'])) &&
-                (data.category != 'rental' || ('bookingId' in data && data.bookingId is string && txId == 'rental_' + data.bookingId)) &&
+                (
+                  (data.category != 'rental' && !txId.matches('^rental_.*')) ||
+                  (data.category == 'rental' &&
+                   'bookingId' in data && data.bookingId is string &&
+                   txId == 'rental_' + data.bookingId &&
+                   'counterpartyId' in data && data.counterpartyId is string &&
+                   isValidBookingBeforeAndAfterForRental(data.bookingId, data.counterpartyId, uid, data.amount))
+                ) &&
                 getAfter(/databases/$(database)/documents/wallets/$(uid)).data.lastTxId == txId) ||
                // Case 2: Farmer creating provider rental credit transaction
                (request.auth.uid != uid &&
                 data.type == 'credit' &&
                 data.category == 'rental' &&
+                'counterpartyId' in data &&
+                data.counterpartyId == request.auth.uid &&
                 'bookingId' in data &&
                 data.bookingId is string &&
                 txId == 'rental_' + data.bookingId &&
                 getAfter(/databases/$(database)/documents/wallets/$(uid)).data.lastTxId == txId &&
-                isValidBookingAfterForRental(data.bookingId, uid, request.auth.uid, data.amount))
+                isValidBookingBeforeAndAfterForRental(data.bookingId, uid, request.auth.uid, data.amount))
              );
     }
 
@@ -492,7 +552,7 @@ service cloud.firestore {
     // an authenticated malicious user can STILL:
     //   1) Repeatedly call top-up on their own wallet (up to ₹10,000 per call), minting unlimited virtual balance.
     //   2) Perform self-debits ('market', 'logistics', 'payout') without external payment/payout gateway verification.
-    // Cross-user rental transfers, however, are strictly bound to an IN PROGRESS -> COMPLETED booking,
+    // Cross-user rental transfers, however, are strictly bound to a WORK FINISHED -> COMPLETED booking,
     // exact booking.amount, matching farmer debit, and matching provider credit in an atomic batch/transaction.
     match /wallets/{uid} {
       // Strictly isolate wallet balance to the wallet owner

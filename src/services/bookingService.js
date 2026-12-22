@@ -18,8 +18,15 @@ export const BOOKING_STATUS_LABELS = {
     PENDING: 'Pending',
     ACCEPTED: 'Accepted',
     'IN PROGRESS': 'In Progress',
+    'WORK FINISHED': 'Work Finished',
     COMPLETED: 'Completed',
     REJECTED: 'Rejected'
+};
+
+const PAYMENT_STATUS_BY_MODE = {
+    wallet: 'Pay via Wallet',
+    cash: 'Pay on Delivery',
+    credit: 'Credit / Pay Later'
 };
 
 /**
@@ -227,6 +234,11 @@ const buildStatusNotification = (normalizedStatus, bookingData, bookingId) => {
             message: `Tractor service has started for ${eqName}.`,
             type: 'info'
         },
+        'WORK FINISHED': {
+            title: 'Work Finished — Please Confirm',
+            message: `Provider marked work finished for ${eqName}. Please review and confirm completion.`,
+            type: 'warning'
+        },
         COMPLETED: {
             title: 'Service Completed',
             message: `Tractor service successfully completed for ${eqName}.`,
@@ -272,41 +284,51 @@ export const updateBookingStatus = async (id, status) => {
 export const updateBookingPayment = async (id, fields = {}) => {
     if (!id) throw new Error('Booking ID is required');
     const mode = fields.paymentMode;
-    if (!['wallet', 'cash', 'credit'].includes(mode)) {
+    if (!Object.prototype.hasOwnProperty.call(PAYMENT_STATUS_BY_MODE, mode)) {
         throw new Error('Invalid payment mode selected');
     }
-    const allowedStatuses = ['Pending', 'Pay via Wallet', 'Pay on Delivery', 'Credit / Pay Later'];
-    const paymentStatus = allowedStatuses.includes(fields.paymentStatus)
-        ? fields.paymentStatus
-        : 'Pending';
+    const expectedStatus = PAYMENT_STATUS_BY_MODE[mode];
+    if (fields.paymentStatus !== undefined && fields.paymentStatus !== expectedStatus) {
+        throw new Error('Payment status does not match selected payment mode');
+    }
     await updateDoc(doc(db, BOOKINGS_COLLECTION, id), {
         paymentMode: mode,
-        paymentStatus,
+        paymentStatus: expectedStatus,
         updatedAt: serverTimestamp()
     });
 };
 
-export const completeBooking = async (id, fields = {}) => {
+export const completeBooking = async (id) => {
     if (!id) throw new Error('Booking ID is required');
-    const mode = fields.paymentMode === 'credit' ? 'credit' : 'cash';
-    const paymentStatus = fields.paymentStatus === 'Credit / Pay Later' || mode === 'credit'
-        ? 'Credit / Pay Later'
-        : 'Pay on Delivery';
 
     const bookingRef = doc(db, BOOKINGS_COLLECTION, id);
     const bookingSnap = await getDoc(bookingRef);
     if (!bookingSnap.exists()) {
         throw new Error('Booking not found');
     }
+    const bookingData = bookingSnap.data();
+    const currentStatus = normalizeBookingStatus(bookingData.status);
+    if (currentStatus === 'COMPLETED') {
+        throw new Error('Booking is already completed');
+    }
+    if (currentStatus !== 'WORK FINISHED') {
+        throw new Error('Provider must mark work finished before confirming completion');
+    }
+    if (bookingData.paymentMode === 'wallet') {
+        throw new Error('Wallet bookings must be completed through wallet payment');
+    }
+    if (bookingData.paymentMode !== 'cash' && bookingData.paymentMode !== 'credit') {
+        throw new Error('Booking payment mode is missing or invalid');
+    }
+    const paymentStatus = PAYMENT_STATUS_BY_MODE[bookingData.paymentMode];
 
     const batch = writeBatch(db);
     batch.update(bookingRef, {
         status: 'COMPLETED',
         paymentStatus,
-        paymentMode: mode,
         updatedAt: serverTimestamp()
     });
-    const notifData = buildStatusNotification('COMPLETED', bookingSnap.data(), id);
+    const notifData = buildStatusNotification('COMPLETED', bookingData, id);
     if (notifData) {
         createNotificationInBatch(batch, notifData);
     }

@@ -226,8 +226,14 @@ export const payRental = async ({ farmerId, providerId, bookingId, title }) => {
             if (bookingData.farmerId !== farmerId || bookingData.providerId !== providerId) {
                 throw new Error('Booking participants do not match');
             }
-            if (bookingData.status !== 'IN PROGRESS') {
-                throw new Error('Booking must be In Progress before completing payment');
+            if (bookingData.status === 'COMPLETED' && bookingData.paymentStatus === 'Paid' && bookingData.paymentMode === 'wallet') {
+                throw new Error('Booking payment has already been completed');
+            }
+            if (bookingData.status !== 'WORK FINISHED') {
+                throw new Error('Provider must mark work finished before completing payment');
+            }
+            if (bookingData.paymentMode !== 'wallet') {
+                throw new Error('This booking is not configured for Wallet payment');
             }
 
             const exactAmount = Number(bookingData.amount);
@@ -240,7 +246,7 @@ export const payRental = async ({ farmerId, providerId, bookingId, title }) => {
                 throw new Error('INSUFFICIENT_BALANCE');
             }
 
-            const baseTitle = String(title || `Tractor Rental: ${bookingData.equipmentName || 'Service'}`).trim();
+            const baseTitle = String(title || '').trim() || `Tractor Rental: ${bookingData.equipmentName || 'Service'}`.trim();
 
             tx.update(farmerWalletRef, {
                 balance: farmerBalance - exactAmount,
@@ -279,7 +285,6 @@ export const payRental = async ({ farmerId, providerId, bookingId, title }) => {
             tx.update(bookingRef, {
                 status: 'COMPLETED',
                 paymentStatus: 'Paid',
-                paymentMode: 'wallet',
                 updatedAt: serverTimestamp()
             });
 

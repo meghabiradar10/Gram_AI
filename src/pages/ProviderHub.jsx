@@ -30,7 +30,6 @@ import { useAuth } from '../context/AuthContext';
 import {
     subscribeProviderBookings,
     updateBookingStatus,
-    completeBooking,
     normalizeBookingStatus,
     getBookingStatusLabel
 } from '../services/bookingService';
@@ -56,13 +55,16 @@ const ProviderHub = () => {
     const [activeTab, setActiveTab] = useState('fleet'); // 'fleet' | 'bookings' | 'map'
     const [equipments, setEquipments] = useState([]);
     const [bookingsList, setBookingsList] = useState([]);
-    const [bookingFilter, setBookingFilter] = useState('ALL'); // 'ALL' | 'PENDING' | 'ACCEPTED' | 'IN PROGRESS' | 'COMPLETED' | 'REJECTED'
+    const [bookingFilter, setBookingFilter] = useState('ALL'); // 'ALL' | 'PENDING' | 'ACCEPTED' | 'IN PROGRESS' | 'WORK FINISHED' | 'COMPLETED' | 'REJECTED'
     const [searchQuery, setSearchQuery] = useState('');
 
     // Modals
     const [showAddModal, setShowAddModal] = useState(false);
     const [editingEquipment, setEditingEquipment] = useState(null);
     const [selectedBookingDetails, setSelectedBookingDetails] = useState(null);
+    const liveSelectedBooking = useMemo(() => (
+        selectedBookingDetails ? (bookingsList.find(b => b.id === selectedBookingDetails.id) || selectedBookingDetails) : null
+    ), [bookingsList, selectedBookingDetails]);
 
     // Form State
     const [formName, setFormName] = useState('');
@@ -110,7 +112,7 @@ const ProviderHub = () => {
     const pendingJobsCount = useMemo(() => {
         return bookingsList.filter(b => {
             const st = normalizeBookingStatus(b.status);
-            return st === 'PENDING' || st === 'IN PROGRESS';
+            return st === 'PENDING' || st === 'IN PROGRESS' || st === 'WORK FINISHED';
         }).length;
     }, [bookingsList]);
 
@@ -255,22 +257,17 @@ const ProviderHub = () => {
     const handleUpdateBookingStatus = async (bookingId, newStatus, bookingObj) => {
         if (saving) return;
         const normalizedTarget = normalizeBookingStatus(newStatus);
-        if (normalizedTarget === 'COMPLETED' && bookingObj?.paymentMode === 'wallet') {
-            toast.info('Farmer completes wallet-paid bookings directly upon work finish.');
+        if (normalizedTarget === 'COMPLETED') {
+            toast.info('Farmer confirms completion after work is marked finished.');
+            return;
+        }
+        if (normalizedTarget === 'IN PROGRESS' && !['wallet', 'cash', 'credit'].includes(bookingObj?.paymentMode)) {
+            toast.info('Waiting for farmer to select a payment method before starting work.');
             return;
         }
         setSaving(true);
         try {
-            if (normalizedTarget === 'COMPLETED') {
-                const mode = bookingObj?.paymentMode === 'credit' ? 'credit' : 'cash';
-                const payStatus = mode === 'credit' ? 'Credit / Pay Later' : 'Pay on Delivery';
-                await completeBooking(bookingId, {
-                    paymentStatus: payStatus,
-                    paymentMode: mode
-                });
-            } else {
-                await updateBookingStatus(bookingId, normalizedTarget);
-            }
+            await updateBookingStatus(bookingId, normalizedTarget);
             toast.success(`Booking status changed to: ${getBookingStatusLabel(normalizedTarget)}`);
             if (selectedBookingDetails?.id === bookingId) {
                 setSelectedBookingDetails(prev => prev ? { ...prev, status: normalizedTarget } : null);
@@ -574,7 +571,7 @@ const ProviderHub = () => {
 
                         {/* Status Filter Pills */}
                         <div className="flex flex-wrap items-center gap-1.5 w-full md:w-auto">
-                            {['ALL', 'PENDING', 'ACCEPTED', 'IN PROGRESS', 'COMPLETED', 'REJECTED'].map((status) => (
+                            {['ALL', 'PENDING', 'ACCEPTED', 'IN PROGRESS', 'WORK FINISHED', 'COMPLETED', 'REJECTED'].map((status) => (
                                 <button
                                     key={status}
                                     onClick={() => setBookingFilter(status)}
@@ -628,6 +625,8 @@ const ProviderHub = () => {
                                                     className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
                                                         normStatus === 'COMPLETED'
                                                             ? 'bg-green-100 text-green-700 dark:bg-green-950/40 dark:text-green-400'
+                                                            : normStatus === 'WORK FINISHED'
+                                                            ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400'
                                                             : normStatus === 'IN PROGRESS'
                                                             ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400 animate-pulse'
                                                             : normStatus === 'ACCEPTED'
@@ -696,22 +695,29 @@ const ProviderHub = () => {
 
                                             {normStatus === 'ACCEPTED' && (
                                                 <button
-                                                    disabled={saving}
+                                                    disabled={saving || !['wallet', 'cash', 'credit'].includes(b.paymentMode)}
                                                     onClick={() => handleUpdateBookingStatus(b.id, 'IN PROGRESS', b)}
-                                                    className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 disabled:opacity-60"
+                                                    className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
                                                 >
-                                                    <Play className="w-4 h-4" /> Start Work
+                                                    <Play className="w-4 h-4" />
+                                                    {['wallet', 'cash', 'credit'].includes(b.paymentMode) ? 'Start Work' : 'Awaiting Payment'}
                                                 </button>
                                             )}
 
                                             {normStatus === 'IN PROGRESS' && (
                                                 <button
                                                     disabled={saving}
-                                                    onClick={() => handleUpdateBookingStatus(b.id, 'COMPLETED', b)}
+                                                    onClick={() => handleUpdateBookingStatus(b.id, 'WORK FINISHED', b)}
                                                     className="px-4 py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 disabled:opacity-60"
                                                 >
-                                                    <CheckCircle2 className="w-4 h-4" /> Mark Complete
+                                                    <CheckCircle2 className="w-4 h-4" /> Mark Work Finished
                                                 </button>
+                                            )}
+
+                                            {normStatus === 'WORK FINISHED' && (
+                                                <div className="px-3 py-2 bg-purple-50 dark:bg-purple-950/20 text-purple-700 dark:text-purple-400 rounded-xl text-xs font-bold flex items-center gap-1.5">
+                                                    <Clock className="w-4 h-4" /> Awaiting Farmer Confirmation
+                                                </div>
                                             )}
 
                                             {normStatus === 'COMPLETED' && (
@@ -964,7 +970,7 @@ const ProviderHub = () => {
 
             {/* BOOKING DETAILS MODAL */}
             <AnimatePresence>
-                {selectedBookingDetails && (
+                {liveSelectedBooking && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
                         <motion.div
                             initial={{ opacity: 0 }}
@@ -993,31 +999,31 @@ const ProviderHub = () => {
                                 <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl space-y-2">
                                     <div className="flex justify-between">
                                         <span className="text-slate-400 font-bold">Booking ID:</span>
-                                        <span className="font-mono font-bold">{selectedBookingDetails.id}</span>
+                                        <span className="font-mono font-bold">{liveSelectedBooking.id}</span>
                                     </div>
                                     <div className="flex justify-between">
                                         <span className="text-slate-400 font-bold">Farmer Name:</span>
-                                        <span className="font-bold">{selectedBookingDetails.farmerName}</span>
+                                        <span className="font-bold">{liveSelectedBooking.farmerName}</span>
                                     </div>
                                     <div className="flex justify-between">
                                         <span className="text-slate-400 font-bold">Contact Phone:</span>
-                                        <span className="font-bold">{selectedBookingDetails.farmerPhone || 'N/A'}</span>
+                                        <span className="font-bold">{liveSelectedBooking.farmerPhone || 'N/A'}</span>
                                     </div>
                                     <div className="flex justify-between">
                                         <span className="text-slate-400 font-bold">Location:</span>
-                                        <span className="font-bold">{selectedBookingDetails.location}</span>
+                                        <span className="font-bold">{liveSelectedBooking.location}</span>
                                     </div>
                                     <div className="flex justify-between">
                                         <span className="text-slate-400 font-bold">Equipment:</span>
-                                        <span className="font-bold">{selectedBookingDetails.equipmentName}</span>
+                                        <span className="font-bold">{liveSelectedBooking.equipmentName}</span>
                                     </div>
                                     <div className="flex justify-between">
                                         <span className="text-slate-400 font-bold">Status:</span>
-                                        <span className="font-bold uppercase text-primary-600">{getBookingStatusLabel(selectedBookingDetails.status)}</span>
+                                        <span className="font-bold uppercase text-primary-600">{getBookingStatusLabel(liveSelectedBooking.status)}</span>
                                     </div>
                                     <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700">
                                         <span className="font-bold">Total Amount:</span>
-                                        <span className="text-lg font-black text-green-600">₹{selectedBookingDetails.amount}</span>
+                                        <span className="text-lg font-black text-green-600">₹{liveSelectedBooking.amount}</span>
                                     </div>
                                 </div>
 
@@ -1027,29 +1033,32 @@ const ProviderHub = () => {
                                     </label>
                                     <div className="grid grid-cols-2 gap-2">
                                         {(() => {
-                                            const current = normalizeBookingStatus(selectedBookingDetails.status);
+                                            const current = normalizeBookingStatus(liveSelectedBooking.status);
+                                            const hasPaymentMode = ['wallet', 'cash', 'credit'].includes(liveSelectedBooking.paymentMode);
                                             const nextOptions = current === 'PENDING'
                                                 ? ['ACCEPTED', 'REJECTED']
                                                 : current === 'ACCEPTED'
                                                 ? ['IN PROGRESS']
                                                 : current === 'IN PROGRESS'
-                                                ? ['COMPLETED']
+                                                ? ['WORK FINISHED']
                                                 : [];
                                             if (nextOptions.length === 0) {
                                                 return (
                                                     <p className="col-span-2 text-xs text-slate-400">
-                                                        No further transitions available for {getBookingStatusLabel(current)} bookings.
+                                                        {current === 'WORK FINISHED'
+                                                            ? 'Awaiting farmer confirmation and payment.'
+                                                            : `No further transitions available for ${getBookingStatusLabel(current)} bookings.`}
                                                     </p>
                                                 );
                                             }
                                             return nextOptions.map((st) => (
                                                 <button
                                                     key={st}
-                                                    disabled={saving}
-                                                    onClick={() => handleUpdateBookingStatus(selectedBookingDetails.id, st, selectedBookingDetails)}
-                                                    className="py-2.5 px-3 rounded-xl font-bold text-xs transition-all border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 disabled:opacity-60"
+                                                    disabled={saving || (st === 'IN PROGRESS' && !hasPaymentMode)}
+                                                    onClick={() => handleUpdateBookingStatus(liveSelectedBooking.id, st, liveSelectedBooking)}
+                                                    className="py-2.5 px-3 rounded-xl font-bold text-xs transition-all border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed"
                                                 >
-                                                    Mark {getBookingStatusLabel(st)}
+                                                    {st === 'IN PROGRESS' && !hasPaymentMode ? 'Awaiting Payment Choice' : `Mark ${getBookingStatusLabel(st)}`}
                                                 </button>
                                             ));
                                         })()}
