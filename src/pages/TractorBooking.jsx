@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     Tractor, MapPin, Star, CheckCircle2, X, Navigation,
@@ -32,7 +32,7 @@ const DRIVER = {
     vehicle: { en: 'Mahindra 575 DI', mr: 'महिंद्रा ५७५ DI' },
     experience: { en: '8 years', mr: '८ वर्षे' },
     rating: 4.8, reviews: 214, phone: '9876543210',
-    distance: { en: '2.3 km', mr: '२.३ किमी' },
+    distance: { en: '2.3 km (Demo)', mr: '२.३ किमी (डेमो)' },
     id: 'MH-12-RJ-0471', avatar: 'RP'
 };
 
@@ -188,7 +188,7 @@ const TractorBooking = () => {
                     category: doc.category,
                     bookingGroup: mapEquipmentCategoryToGroup(doc.category),
                     price: Number(doc.pricePerHour || 0),
-                    eta: { en: '20 min', mr: '२० मिनिटे' },
+                    eta: { en: '20 min (Demo)', mr: '२० मिनिटे (डेमो)' },
                     hp: doc.hp || '45 HP',
                     rating: doc.rating ?? 4.8,
                     reviews: doc.reviewsCount ?? 0,
@@ -349,6 +349,12 @@ const TractorBooking = () => {
         setMapCenter({ lat: item.lat, lng: item.lng, name: item.name });
     };
 
+    const handleMapLocationChange = useCallback((loc) => {
+        // Sync UI only when user interacts directly with the map or auto-locate completes
+        setVillage(loc.name?.split(',')[0] || '');
+        setLocation(loc.name || '');
+    }, []);
+
     useEffect(() => {
         bookingStatusRef.current = bookingStatus;
     }, [bookingStatus]);
@@ -364,13 +370,24 @@ const TractorBooking = () => {
                 setActiveBooking(curr);
                 if (!curr.status) return;
                 const norm = curr.status;
+                if (norm === 'IN PROGRESS') {
+                    setStage('inprogress');
+                } else if (norm === 'COMPLETED') {
+                    setStage('completed');
+                } else if (norm === 'REJECTED') {
+                    toast.error(l.requestRejected);
+                    bookingStatusRef.current = 'PENDING';
+                    setBookingStatus('PENDING');
+                    setActiveBooking(null);
+                    setActiveBookingId(null);
+                    setStage('select');
+                    return;
+                }
                 if (norm !== bookingStatusRef.current) {
                     bookingStatusRef.current = norm;
                     setBookingStatus(norm);
                     if (norm === 'ACCEPTED') {
                         toast.success(l.requestAccepted);
-                    } else if (norm === 'REJECTED') {
-                        toast.error(l.requestRejected);
                     }
                 }
             },
@@ -412,16 +429,16 @@ const TractorBooking = () => {
                         const placeName = addr.village || addr.suburb || addr.town || addr.city || 'My Farm';
                         const distName = addr.state_district || addr.county || 'Pune';
                         const fullLoc = `${placeName}, ${distName}`;
-                        setVillage(placeName); setLocation(fullLoc); setLocating(false); setStage('category');
+                        setVillage(placeName); setLocation(fullLoc); setMapCenter({ lat: latitude, lng: longitude, name: fullLoc }); setLocating(false); setStage('category');
                         toast.success(`${l.loc_fixed}: ${fullLoc}`);
                     } catch (err) {
                         console.error("Reverse geocoding error:", err);
-                        setVillage('Kothrud'); setLocation('Kothrud, Pune'); setLocating(false); setStage('category');
+                        setVillage('Kothrud'); setLocation('Kothrud, Pune'); setMapCenter({ lat: 18.5074, lng: 73.8077, name: 'Kothrud, Pune' }); setLocating(false); setStage('category');
                         toast.warn('Location lookup failed. Using demo location: Kothrud, Pune');
                     }
                 },
                 () => {
-                    setLocating(false); setVillage('Kothrud'); setLocation('Kothrud, Pune'); setStage('category');
+                    setLocating(false); setVillage('Kothrud'); setLocation('Kothrud, Pune'); setMapCenter({ lat: 18.5074, lng: 73.8077, name: 'Kothrud, Pune' }); setStage('category');
                     toast.error(lang === 'mr' ? 'GPS सापडले नाही, कृपया नोंद करा' : 'GPS error. Using Demo Location: Kothrud');
                 }
             );
@@ -507,14 +524,12 @@ const TractorBooking = () => {
     };
 
     const handleStartWork = async () => {
-        if (saving || !activeBookingId) return;
+        if (saving || !activeBookingId || bookingStatusRef.current === 'IN PROGRESS') return;
         setSaving(true);
         try {
-            if (bookingStatusRef.current !== 'IN PROGRESS') {
-                await updateBookingStatus(activeBookingId, 'IN PROGRESS');
-                bookingStatusRef.current = 'IN PROGRESS';
-                setBookingStatus('IN PROGRESS');
-            }
+            await updateBookingStatus(activeBookingId, 'IN PROGRESS');
+            bookingStatusRef.current = 'IN PROGRESS';
+            setBookingStatus('IN PROGRESS');
             setStage('inprogress');
         } catch (err) {
             toast.error(err?.message || 'Failed to start service');
@@ -556,11 +571,7 @@ const TractorBooking = () => {
                     activeTrack={['arriving', 'inprogress'].includes(stage) ? { pos: 50, owner: getVal(DRIVER.name) } : null}
                     className="h-full w-full rounded-none border-none shadow-none z-0" 
                     externalCenter={mapCenter}
-                    onLocationChange={(loc) => {
-                        // Sync UI if map is searched directly
-                        setVillage(loc.name?.split(',')[0] || '');
-                        setLocation(loc.name || '');
-                    }}
+                    onLocationChange={handleMapLocationChange}
                 />
             </div>
 
@@ -984,7 +995,13 @@ const TractorBooking = () => {
                         </div>
 
                         <p className="text-[10px] text-slate-400 font-bold mb-3 px-1 text-center italic">{l.startWorkPrompt}</p>
-                        <button disabled={saving} onClick={handleStartWork} className="w-full py-3.5 bg-green-500 text-white rounded-2xl font-black text-sm shadow-xl hover:bg-green-600 transition-all disabled:opacity-60">{saving ? 'Starting...' : l.startWorkBtn}</button>
+                        <button
+                            disabled={saving || bookingStatus === 'IN PROGRESS'}
+                            onClick={handleStartWork}
+                            className="w-full py-3.5 bg-green-500 text-white rounded-2xl font-black text-sm shadow-xl hover:bg-green-600 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                            {saving ? 'Starting...' : bookingStatus === 'IN PROGRESS' ? l.serviceStarted : l.startWorkBtn}
+                        </button>
 
                         {/* Call Feedback Modal Layer */}
                         <AnimatePresence>
