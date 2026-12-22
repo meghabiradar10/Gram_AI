@@ -2,7 +2,6 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { toast } from 'react-toastify';
 import { useAuth } from './AuthContext';
 import {
-    ensureWallet,
     subscribeWallet,
     subscribeTransactions,
     topUp,
@@ -37,10 +36,6 @@ export const WalletProvider = ({ children }) => {
         if (!uid) return;
 
         let cancelled = false;
-
-        ensureWallet(uid).catch((err) => {
-            console.error('Failed to ensure user wallet:', err);
-        });
 
         const unsubWallet = subscribeWallet(
             uid,
@@ -92,6 +87,10 @@ export const WalletProvider = ({ children }) => {
             toast.error('Enter a valid amount!');
             return false;
         }
+        if (!Number.isInteger(numAmount)) {
+            toast.error('Please enter a whole rupee amount (no decimals)');
+            return false;
+        }
         if (numAmount > 10000) {
             toast.error('Maximum top-up is ₹10,000 per transaction');
             return false;
@@ -115,6 +114,10 @@ export const WalletProvider = ({ children }) => {
         const numAmount = Number(amount);
         if (!Number.isFinite(numAmount) || numAmount <= 0) {
             toast.error('Enter a valid payment amount!');
+            return false;
+        }
+        if (!Number.isInteger(numAmount)) {
+            toast.error('Payment amount must be a whole rupee integer');
             return false;
         }
 
@@ -142,6 +145,10 @@ export const WalletProvider = ({ children }) => {
         const numAmount = Number(amount);
         if (!Number.isFinite(numAmount) || numAmount <= 0) {
             toast.error('Enter a valid payout amount!');
+            return false;
+        }
+        if (!Number.isInteger(numAmount)) {
+            toast.error('Payout amount must be a whole rupee integer');
             return false;
         }
 

@@ -63,12 +63,12 @@ const EDITABLE_FIELDS = [
 ];
 
 const toPlainMillis = (value) => {
-    if (!value) return 0;
+    if (value === null || value === undefined) return Date.now();
     if (typeof value.toMillis === 'function') return value.toMillis();
     if (typeof value.seconds === 'number') return value.seconds * 1000;
     if (typeof value === 'number') return value;
     const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? 0 : parsed;
+    return Number.isNaN(parsed) ? Date.now() : parsed;
 };
 
 const normalizeDoc = (snapshotDoc) => {

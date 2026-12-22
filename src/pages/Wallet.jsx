@@ -74,6 +74,9 @@ const Wallet = () => {
         if (!amount || Number.isNaN(numAmount) || numAmount <= 0) {
             return toast.error('Enter valid amount');
         }
+        if (!Number.isInteger(numAmount)) {
+            return toast.error('Please enter a whole rupee amount (no decimals)');
+        }
         if (numAmount > 10000) {
             return toast.error('Maximum top-up limit is ₹10,000 per transaction');
         }
@@ -100,6 +103,9 @@ const Wallet = () => {
         const amt = Number(payoutAmount);
         if (!amt || Number.isNaN(amt) || amt <= 0) {
             return toast.error("Enter a valid payout amount");
+        }
+        if (!Number.isInteger(amt)) {
+            return toast.error("Payout amount must be a whole rupee integer");
         }
         if (amt > balance) {
             return toast.error("Requested amount exceeds available balance");
@@ -430,10 +436,14 @@ const Wallet = () => {
                                             <label className="text-sm font-bold text-slate-500 mb-2 block">Amount (₹)</label>
                                             <input
                                                 type="number"
+                                                step="1"
+                                                min="1"
+                                                max="10000"
+                                                disabled={isProcessing}
                                                 value={amount}
                                                 onChange={(e) => setAmount(e.target.value)}
                                                 placeholder="e.g. 5000"
-                                                className="w-full text-4xl font-black bg-slate-50 dark:bg-slate-800 border-none rounded-2xl p-6 outline-none focus:ring-2 focus:ring-primary-500"
+                                                className="w-full text-4xl font-black bg-slate-50 dark:bg-slate-800 border-none rounded-2xl p-6 outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-60"
                                             />
                                         </div>
                                         <div className="grid grid-cols-3 gap-3">
@@ -441,8 +451,9 @@ const Wallet = () => {
                                                 <button
                                                     key={val}
                                                     type="button"
+                                                    disabled={isProcessing}
                                                     onClick={() => setAmount(val.toString())}
-                                                    className="py-3 bg-slate-100 dark:bg-slate-800 rounded-xl text-sm font-bold hover:bg-primary-50 dark:hover:bg-primary-950/30 transition-all border border-transparent hover:border-primary-500/30"
+                                                    className="py-3 bg-slate-100 dark:bg-slate-800 rounded-xl text-sm font-bold hover:bg-primary-50 dark:hover:bg-primary-950/30 transition-all border border-transparent hover:border-primary-500/30 disabled:opacity-60"
                                                 >
                                                     +₹{val}
                                                 </button>
@@ -555,11 +566,14 @@ const Wallet = () => {
                                     </label>
                                     <input
                                         type="number"
+                                        step="1"
+                                        min="1"
+                                        disabled={isProcessing}
                                         value={payoutAmount}
                                         onChange={(e) => setPayoutAmount(e.target.value)}
                                         placeholder={`Max ₹${balance}`}
-                                        max={balance}
-                                        className="w-full px-5 py-4 bg-slate-50 dark:bg-slate-800 rounded-2xl font-bold text-lg outline-none focus:ring-2 focus:ring-primary-500 border border-transparent"
+                                        max={Math.floor(balance)}
+                                        className="w-full px-5 py-4 bg-slate-50 dark:bg-slate-800 rounded-2xl font-bold text-lg outline-none focus:ring-2 focus:ring-primary-500 border border-transparent disabled:opacity-60"
                                         required
                                     />
                                 </div>
@@ -570,8 +584,9 @@ const Wallet = () => {
                                     </label>
                                     <select
                                         value={bankAccount}
+                                        disabled={isProcessing}
                                         onChange={(e) => setBankAccount(e.target.value)}
-                                        className="w-full px-5 py-3.5 bg-slate-50 dark:bg-slate-800 rounded-2xl font-medium text-sm outline-none border border-slate-200 dark:border-slate-700"
+                                        className="w-full px-5 py-3.5 bg-slate-50 dark:bg-slate-800 rounded-2xl font-medium text-sm outline-none border border-slate-200 dark:border-slate-700 disabled:opacity-60"
                                     >
                                         <option value="HDFC Bank ****4102">HDFC Bank A/c ****4102 (Primary)</option>
                                         <option value="State Bank of India ****8821">State Bank of India A/c ****8821</option>

@@ -76,8 +76,8 @@ export const createBooking = async (farmer, machine, details = {}) => {
     }
 
     const amount = Number(details.amount);
-    if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) {
-        throw new Error('Booking amount must be between ₹1 and ₹10,00,000');
+    if (!Number.isInteger(amount) || amount <= 0 || amount > 1000000) {
+        throw new Error('Booking amount must be a whole rupee integer between ₹1 and ₹10,00,000');
     }
 
     const hours = Number(details.hours);
@@ -198,19 +198,31 @@ export const updateBookingStatus = async (id, status) => {
 
 export const updateBookingPayment = async (id, fields = {}) => {
     if (!id) throw new Error('Booking ID is required');
+    const mode = fields.paymentMode;
+    if (!['wallet', 'cash', 'credit'].includes(mode)) {
+        throw new Error('Invalid payment mode selected');
+    }
+    const allowedStatuses = ['Pending', 'Pay via Wallet', 'Pay on Delivery', 'Credit / Pay Later'];
+    const paymentStatus = allowedStatuses.includes(fields.paymentStatus)
+        ? fields.paymentStatus
+        : 'Pending';
     await updateDoc(doc(db, BOOKINGS_COLLECTION, id), {
-        paymentMode: fields.paymentMode ?? null,
-        paymentStatus: String(fields.paymentStatus || 'Pending').trim().slice(0, 60),
+        paymentMode: mode,
+        paymentStatus,
         updatedAt: serverTimestamp()
     });
 };
 
 export const completeBooking = async (id, fields = {}) => {
     if (!id) throw new Error('Booking ID is required');
+    const mode = fields.paymentMode === 'credit' ? 'credit' : 'cash';
+    const paymentStatus = fields.paymentStatus === 'Credit / Pay Later' || mode === 'credit'
+        ? 'Credit / Pay Later'
+        : 'Pay on Delivery';
     await updateDoc(doc(db, BOOKINGS_COLLECTION, id), {
         status: 'COMPLETED',
-        paymentStatus: String(fields.paymentStatus || 'Paid').trim().slice(0, 60),
-        paymentMode: fields.paymentMode ?? 'cash',
+        paymentStatus,
+        paymentMode: mode,
         updatedAt: serverTimestamp()
     });
 };

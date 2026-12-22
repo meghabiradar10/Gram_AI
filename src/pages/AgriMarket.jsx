@@ -174,7 +174,7 @@ const AgriMarket = () => {
         try {
             const id = `AGRI-${Math.floor(Math.random() * 9000000) + 1000000}`;
             if (paymentMethod === 'wallet') {
-                const ok = await spendFunds(cartTotal, `Order for AgriMarket #${id}`, 'market');
+                const ok = await spendFunds(Math.round(cartTotal), `Order for AgriMarket #${id}`, 'market');
                 if (!ok) return;
             }
             setOrderId(id);

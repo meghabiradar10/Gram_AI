@@ -97,18 +97,30 @@ export const subscribeTransactions = (uid, onData, onError) => {
     );
 };
 
+const parseWholeRupees = (value, max = 1000000) => {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) {
+        throw new Error('Enter a valid amount greater than ₹0');
+    }
+    if (!Number.isInteger(num)) {
+        throw new Error('Amount must be a whole rupee integer (no decimals)');
+    }
+    if (num > max) {
+        throw new Error(`Amount cannot exceed ₹${max.toLocaleString()}`);
+    }
+    return num;
+};
+
 export const topUp = async (uid, amount, title = 'Wallet Refill (Demo Payment)') => {
     if (!uid) {
         throw new Error('Please sign in first');
     }
 
-    const numAmount = Number(amount);
-    if (!Number.isFinite(numAmount) || numAmount <= 0) {
-        throw new Error('Enter a valid amount greater than ₹0');
-    }
-    if (numAmount > 10000) {
+    const raw = Number(amount);
+    if (Number.isFinite(raw) && raw > 10000) {
         throw new Error('Maximum top-up limit is ₹10,000 per transaction');
     }
+    const numAmount = parseWholeRupees(amount, 10000);
 
     await ensureWallet(uid);
 
@@ -139,10 +151,7 @@ export const spend = async (uid, amount, title = 'Service Payment', category = '
         throw new Error('Please sign in first');
     }
 
-    const numAmount = Number(amount);
-    if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 1000000) {
-        throw new Error('Enter a valid payment amount');
-    }
+    const numAmount = parseWholeRupees(amount, 1000000);
 
     const walletRef = doc(db, WALLETS_COLLECTION, uid);
     const txRef = doc(collection(db, WALLETS_COLLECTION, uid, TRANSACTIONS_SUBCOLLECTION));
@@ -221,8 +230,8 @@ export const payRental = async ({ farmerId, providerId, bookingId, title }) => {
             }
 
             const exactAmount = Number(bookingData.amount);
-            if (!Number.isFinite(exactAmount) || exactAmount <= 0 || exactAmount > 1000000) {
-                throw new Error('Invalid booking amount');
+            if (!Number.isInteger(exactAmount) || exactAmount <= 0 || exactAmount > 1000000) {
+                throw new Error('Booking amount must be a valid whole rupee amount');
             }
 
             const farmerBalance = farmerWalletSnap.exists() ? Number(farmerWalletSnap.data().balance || 0) : 0;
