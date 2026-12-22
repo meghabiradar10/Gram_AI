@@ -13,6 +13,7 @@ import {
     increment
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { createNotificationInBatch } from './notificationService';
 
 const WALLETS_COLLECTION = 'wallets';
 const TRANSACTIONS_SUBCOLLECTION = 'transactions';
@@ -280,6 +281,16 @@ export const payRental = async ({ farmerId, providerId, bookingId, title }) => {
                 paymentStatus: 'Paid',
                 paymentMode: 'wallet',
                 updatedAt: serverTimestamp()
+            });
+
+            createNotificationInBatch(tx, {
+                userId: providerId,
+                role: 'provider',
+                title: `Payment Received: ₹${exactAmount}`,
+                message: `Rental payment received for ${bookingData.equipmentName || 'Equipment'} (${bookingData.farmerName || 'Farmer'}).`,
+                type: 'success',
+                link: '/wallet',
+                bookingId
             });
         });
     } catch (error) {

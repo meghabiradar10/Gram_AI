@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -14,36 +14,49 @@ import {
 import { toast } from 'react-toastify';
 import { useAuth } from '../context/AuthContext';
 import {
-    getNotificationsForUser,
-    clearNotificationsForUser,
-    markNotificationAsRead
-} from '../data/platformStore';
+    subscribeNotifications,
+    markNotificationAsRead,
+    clearAllNotifications
+} from '../services/notificationService';
 
 const Notifications = () => {
     const { user } = useAuth();
     const navigate = useNavigate();
     const [notificationsList, setNotificationsList] = useState([]);
-
-    const loadNotifications = useCallback(() => {
-        if (!user) return;
-        const list = getNotificationsForUser(user);
-        setNotificationsList(list);
-    }, [user]);
+    const [busy, setBusy] = useState(false);
 
     useEffect(() => {
-        loadNotifications();
-    }, [loadNotifications]);
+        if (!user?.id) return;
+        const unsubscribe = subscribeNotifications(
+            user.id,
+            (items) => setNotificationsList(items),
+            (err) => toast.error(err?.message || 'Failed to load notifications')
+        );
+        return unsubscribe;
+    }, [user?.id]);
 
-    const handleClearAll = () => {
-        if (!user) return;
-        clearNotificationsForUser(user);
-        setNotificationsList([]);
-        toast.info("All notifications cleared.");
+    const handleClearAll = async () => {
+        if (!user?.id || busy) return;
+        setBusy(true);
+        try {
+            await clearAllNotifications(user.id);
+            toast.info("All notifications cleared.");
+        } catch (err) {
+            toast.error(err?.message || "Failed to clear notifications");
+        } finally {
+            setBusy(false);
+        }
     };
 
-    const handleNotificationClick = (notif) => {
-        markNotificationAsRead(notif.id);
-        loadNotifications();
+    const handleNotificationClick = async (notif) => {
+        if (busy) return;
+        try {
+            if (!notif.read) {
+                await markNotificationAsRead(notif.id);
+            }
+        } catch (err) {
+            toast.error(err?.message || "Failed to update notification");
+        }
         if (notif.link) {
             navigate(notif.link);
         } else if (user?.role === 'provider') {
@@ -64,8 +77,10 @@ const Notifications = () => {
                 </div>
                 {notificationsList.length > 0 && (
                     <button
+                        type="button"
+                        disabled={busy}
                         onClick={handleClearAll}
-                        className="text-sm font-bold text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 px-4 py-2 rounded-xl transition-all flex items-center gap-2"
+                        className="text-sm font-bold text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 px-4 py-2 rounded-xl transition-all flex items-center gap-2 disabled:opacity-60"
                     >
                         <Trash2 className="w-4 h-4" /> Clear All
                     </button>
@@ -127,8 +142,8 @@ const Notifications = () => {
                                     <h4 className="font-bold text-base md:text-lg truncate">{notif.title}</h4>
                                     <span className="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-md flex items-center gap-1 shrink-0">
                                         <Clock className="w-3 h-3" />
-                                        {new Date(notif.time).toLocaleDateString([], { month: 'short', day: 'numeric' })},{' '}
-                                        {new Date(notif.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                        {new Date(notif.createdAt || notif.time).toLocaleDateString([], { month: 'short', day: 'numeric' })},{' '}
+                                        {new Date(notif.createdAt || notif.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                     </span>
                                 </div>
                                 <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed">

@@ -1,14 +1,16 @@
 import {
     collection,
     doc,
-    setDoc,
+    getDoc,
     updateDoc,
     query,
     where,
     onSnapshot,
-    serverTimestamp
+    serverTimestamp,
+    writeBatch
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { auth, db } from '../firebase';
+import { createNotificationInBatch } from './notificationService';
 
 const BOOKINGS_COLLECTION = 'bookings';
 
@@ -109,7 +111,18 @@ export const createBooking = async (farmer, machine, details = {}) => {
         updatedAt: serverTimestamp()
     };
 
-    await setDoc(bookingRef, payload);
+    const batch = writeBatch(db);
+    batch.set(bookingRef, payload);
+    createNotificationInBatch(batch, {
+        userId: providerId,
+        role: 'provider',
+        title: 'New Booking Request',
+        message: `${payload.farmerName} requested ${payload.equipmentName} (${payload.location}).`,
+        type: 'warning',
+        link: '/provider-hub',
+        bookingId: bookingRef.id
+    });
+    await batch.commit();
 
     return {
         ...payload,
@@ -187,13 +200,73 @@ export const subscribeBooking = (id, onData, onError) => {
     );
 };
 
+const buildStatusNotification = (normalizedStatus, bookingData, bookingId) => {
+    if (!bookingData) return null;
+    const callerUid = auth.currentUser?.uid;
+    const isProviderCaller = callerUid === bookingData.providerId;
+    const recipientId = isProviderCaller ? bookingData.farmerId : bookingData.providerId;
+    if (!recipientId || recipientId === callerUid) return null;
+
+    const role = isProviderCaller ? 'farmer' : 'provider';
+    const link = isProviderCaller ? '/tractors' : '/provider-hub';
+    const eqName = bookingData.equipmentName || 'Tractor';
+
+    const templates = {
+        ACCEPTED: {
+            title: 'Booking Accepted',
+            message: `Your booking request for ${eqName} has been accepted by ${bookingData.providerName || 'the provider'}.`,
+            type: 'success'
+        },
+        REJECTED: {
+            title: 'Booking Rejected',
+            message: `Your booking request for ${eqName} was rejected by the provider.`,
+            type: 'error'
+        },
+        'IN PROGRESS': {
+            title: 'Service Started',
+            message: `Tractor service has started for ${eqName}.`,
+            type: 'info'
+        },
+        COMPLETED: {
+            title: 'Service Completed',
+            message: `Tractor service successfully completed for ${eqName}.`,
+            type: 'success'
+        }
+    };
+
+    const tpl = templates[normalizedStatus];
+    if (!tpl) return null;
+
+    return {
+        userId: recipientId,
+        role,
+        title: tpl.title,
+        message: tpl.message,
+        type: tpl.type,
+        link,
+        bookingId
+    };
+};
+
 export const updateBookingStatus = async (id, status) => {
     if (!id) throw new Error('Booking ID is required');
     const normalized = normalizeBookingStatus(status);
-    await updateDoc(doc(db, BOOKINGS_COLLECTION, id), {
+    const bookingRef = doc(db, BOOKINGS_COLLECTION, id);
+    const bookingSnap = await getDoc(bookingRef);
+    if (!bookingSnap.exists()) {
+        throw new Error('Booking not found');
+    }
+
+    const batch = writeBatch(db);
+    batch.update(bookingRef, {
         status: normalized,
         updatedAt: serverTimestamp()
     });
+    const notifData = buildStatusNotification(normalized, bookingSnap.data(), id);
+    if (notifData) {
+        createNotificationInBatch(batch, notifData);
+    }
+    await batch.commit();
 };
 
 export const updateBookingPayment = async (id, fields = {}) => {
@@ -219,10 +292,23 @@ export const completeBooking = async (id, fields = {}) => {
     const paymentStatus = fields.paymentStatus === 'Credit / Pay Later' || mode === 'credit'
         ? 'Credit / Pay Later'
         : 'Pay on Delivery';
-    await updateDoc(doc(db, BOOKINGS_COLLECTION, id), {
+
+    const bookingRef = doc(db, BOOKINGS_COLLECTION, id);
+    const bookingSnap = await getDoc(bookingRef);
+    if (!bookingSnap.exists()) {
+        throw new Error('Booking not found');
+    }
+
+    const batch = writeBatch(db);
+    batch.update(bookingRef, {
         status: 'COMPLETED',
         paymentStatus,
         paymentMode: mode,
         updatedAt: serverTimestamp()
     });
+    const notifData = buildStatusNotification('COMPLETED', bookingSnap.data(), id);
+    if (notifData) {
+        createNotificationInBatch(batch, notifData);
+    }
+    await batch.commit();
 };
