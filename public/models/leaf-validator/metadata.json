@@ -1,0 +1,18 @@
+{
+    "model_name": "GramAI Leaf Validator",
+    "architecture": "MobileNetV2",
+    "classes": [
+        "NON_PLANT",
+        "PLANT_LEAF"
+    ],
+    "input_size": [
+        224,
+        224
+    ],
+    "threshold": 0.5,
+    "baseline_test_accuracy": 1.0,
+    "finetuned_test_accuracy": 1.0,
+    "test_images": 129,
+    "selected_checkpoint": "leaf_validator_finetuned_best.keras",
+    "status": "Pilot candidate - external validation required"
+}
