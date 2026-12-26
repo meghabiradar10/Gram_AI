@@ -208,6 +208,7 @@ const TractorBooking = () => {
                     category: doc.category,
                     bookingGroup: mapEquipmentCategoryToGroup(doc.category),
                     price: Number(doc.pricePerHour || 0),
+                    priceUnit: doc.priceUnit || 'per hour',
                     eta: { en: '20 min (Demo)', mr: '२० मिनिटे (डेमो)' },
                     hp: doc.hp || '45 HP',
                     rating: doc.rating ?? 4.8,
@@ -571,10 +572,18 @@ const TractorBooking = () => {
     // 1. Farmer sends booking request to that particular provider
     const handleBook = async (machine) => {
         if (saving) return;
+        const unitLabel = machine?.priceUnit || 'per hour';
+        if (String(unitLabel).trim().toLowerCase() !== 'per hour') {
+            toast.error(`Only per-hour equipment can be booked right now (${unitLabel}).`);
+            return;
+        }
         const machineTitle = (machine?.name && getVal(machine.name)) || 'Tractor';
         const catLabel = selectedCat ? getVal(selectedCat.label) : 'Land Prep';
-        const machineHourlyRate = isGroup ? Math.round(machine.price * 0.8) : machine.price;
-        const bookingHours = parseFloat(estHours.toFixed(1)) || 2;
+        const basePrice = Math.round(Number(machine.price || 0));
+        const machineHourlyRate = isGroup ? Math.round(basePrice * 0.8) : basePrice;
+        const bookingHours = Number.isFinite(estHours) && estHours > 0
+            ? (parseFloat(estHours.toFixed(1)) || 0.1)
+            : 2;
         const bookingAmount = Math.max(1, Math.round(machineHourlyRate * bookingHours));
 
         setSaving(true);
@@ -651,11 +660,13 @@ const TractorBooking = () => {
         clearBookingParam();
     };
 
-    const hourlyRate = selectedMachine ? (isGroup ? Math.round(selectedMachine.price * 0.8) : selectedMachine.price) : 0;
+    const baseSelectedPrice = selectedMachine ? Math.round(Number(selectedMachine.price || 0)) : 0;
+    const hourlyRate = selectedMachine ? (isGroup ? Math.round(baseSelectedPrice * 0.8) : baseSelectedPrice) : 0;
     const estHours = parseFloat(landSize) * (landUnit === 'acre' ? 1.5 : 0.04); // Rough estimate: 1.5hr per acre
-    const estTotal = Math.max(hourlyRate > 0 ? 1 : 0, Math.round(hourlyRate * estHours));
+    const safeEstHours = Number.isFinite(estHours) && estHours > 0 ? (parseFloat(estHours.toFixed(1)) || 0.1) : 2;
+    const estTotal = Math.max(hourlyRate > 0 ? 1 : 0, Math.round(hourlyRate * safeEstHours));
 
-    const finalHours = activeBooking?.hours ?? (parseFloat(estHours.toFixed(1)) || 2);
+    const finalHours = activeBooking?.hours ?? safeEstHours;
     const finalTotal = activeBooking?.amount ?? estTotal;
 
     return (

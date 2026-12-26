@@ -84,6 +84,11 @@ export const createBooking = async (farmer, machine, details = {}) => {
         throw new Error('You cannot book your own equipment');
     }
 
+    const rawUnit = machine?.priceUnit || 'per hour';
+    if (String(rawUnit).trim().toLowerCase() !== 'per hour') {
+        throw new Error(`Only per-hour equipment can be booked right now (${rawUnit})`);
+    }
+
     const amount = Number(details.amount);
     if (!Number.isInteger(amount) || amount <= 0 || amount > 1000000) {
         throw new Error('Booking amount must be a whole rupee integer between ₹1 and ₹10,00,000');
