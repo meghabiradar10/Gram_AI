@@ -17,12 +17,13 @@ const ALLOWED_TYPES = ['info', 'success', 'warning', 'error'];
 const ALLOWED_ROLES = ['farmer', 'provider', 'admin'];
 
 const toPlainMillis = (value) => {
-    if (value === null || value === undefined) return Date.now();
+    if (value === null || value === undefined) return 0;
     if (typeof value.toMillis === 'function') return value.toMillis();
+    if (typeof value.toDate === 'function') return value.toDate().getTime();
     if (typeof value.seconds === 'number') return value.seconds * 1000;
-    if (typeof value === 'number') return value;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
     const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? Date.now() : parsed;
+    return Number.isNaN(parsed) ? 0 : parsed;
 };
 
 const normalizeNotificationDoc = (snapshotDoc) => {
@@ -31,7 +32,7 @@ const normalizeNotificationDoc = (snapshotDoc) => {
     return {
         id: snapshotDoc.id,
         ...data,
-        createdAt
+        createdAt: createdAt || (snapshotDoc.metadata?.hasPendingWrites ? Date.now() : 0)
     };
 };
 
@@ -81,10 +82,11 @@ export const subscribeNotifications = (uid, onData, onError) => {
         return () => {};
     }
 
+    // Index-safe query (no composite index configured in firebase.json): limit 100 and sort client-side.
     const q = query(
         collection(db, NOTIFICATIONS_COLLECTION),
         where('userId', '==', uid),
-        limit(50)
+        limit(100)
     );
 
     return onSnapshot(
