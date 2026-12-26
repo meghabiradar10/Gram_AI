@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     Tractor, MapPin, Star, CheckCircle2, X, Navigation,
@@ -172,13 +173,31 @@ const TractorBooking = () => {
     const progressRef = useRef(null);
 
     const { user } = useAuth();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const rawBookingParam = (searchParams.get('bookingId') || '').trim();
+    const deepLinkBookingId = rawBookingParam.length > 0 && rawBookingParam.length <= 128 && !/[/?#]/.test(rawBookingParam)
+        ? rawBookingParam
+        : '';
+    const invalidBookingParam = rawBookingParam.length > 0 && !deepLinkBookingId;
     const [activeBookingId, setActiveBookingId] = useState(null);
     const [activeBooking, setActiveBooking] = useState(null);
     const [bookingStatus, setBookingStatus] = useState('PENDING');
     const [saving, setSaving] = useState(false);
     const bookingStatusRef = useRef('PENDING');
+    const hydratedBookingIdRef = useRef(null);
+    const availableMachinesRef = useRef([]);
+    const selectedCatRef = useRef(null);
     const [availableMachines, setAvailableMachines] = useState([]);
     const [machinesLoading, setMachinesLoading] = useState(true);
+
+    const effectiveBookingId = deepLinkBookingId || activeBookingId || null;
+
+    const clearBookingParam = useCallback(() => {
+        if (!searchParams.has('bookingId')) return;
+        const next = new URLSearchParams(searchParams);
+        next.delete('bookingId');
+        setSearchParams(next, { replace: true });
+    }, [searchParams, setSearchParams]);
 
     useEffect(() => {
         const unsubscribe = subscribeAvailableEquipments(
@@ -315,7 +334,7 @@ const TractorBooking = () => {
             toast.error('Booking payment mode is missing. Please refresh and try again.');
             return;
         }
-        const machineTitle = (selectedMachine?.name && getVal(selectedMachine.name)) || 'Tractor';
+        const machineTitle = (selectedMachine?.name && getVal(selectedMachine.name)) || activeBooking?.equipmentName || 'Tractor';
         const targetProviderId = activeBooking?.providerId || selectedMachine?.providerId;
 
         setSaving(true);
@@ -363,18 +382,87 @@ const TractorBooking = () => {
         bookingStatusRef.current = bookingStatus;
     }, [bookingStatus]);
 
-    // Real-time Firestore listener for the farmer's active booking
     useEffect(() => {
-        if (!activeBookingId) return;
+        availableMachinesRef.current = availableMachines;
+    }, [availableMachines]);
+
+    useEffect(() => {
+        selectedCatRef.current = selectedCat;
+    }, [selectedCat]);
+
+    useEffect(() => {
+        if (!invalidBookingParam) return;
+        toast.error('Invalid booking link.');
+        clearBookingParam();
+    }, [invalidBookingParam, clearBookingParam]);
+
+    // Real-time Firestore listener for the farmer's active or deep-linked booking
+    useEffect(() => {
+        if (!effectiveBookingId) return;
 
         const unsubscribe = subscribeBooking(
-            activeBookingId,
+            effectiveBookingId,
             (curr) => {
-                if (!curr) return;
+                const isDeepLinkHydration = Boolean(deepLinkBookingId) &&
+                    effectiveBookingId === deepLinkBookingId &&
+                    hydratedBookingIdRef.current !== effectiveBookingId;
+
+                if (!curr) {
+                    if (isDeepLinkHydration) {
+                        toast.error('Booking not found or no longer available.');
+                        clearBookingParam();
+                    }
+                    return;
+                }
+
+                if (user?.id && curr.farmerId !== user.id) {
+                    toast.error('You do not have access to this booking.');
+                    if (isDeepLinkHydration) {
+                        clearBookingParam();
+                    }
+                    return;
+                }
+
                 setActiveBooking(curr);
                 if (['wallet', 'cash', 'credit'].includes(curr.paymentMode)) {
                     setPaymentMode(curr.paymentMode);
                 }
+
+                if (isDeepLinkHydration) {
+                    hydratedBookingIdRef.current = curr.id;
+                    setActiveBookingId(curr.id);
+                    const locText = curr.location || '';
+                    setLocation(locText);
+                    setVillage(locText ? locText.split(',')[0].trim() : '');
+                    setPlotNo(curr.plotNo || '');
+                    const matched = availableMachinesRef.current.find((m) => m.id === curr.equipmentId);
+                    const fallbackRate = curr.hours > 0 ? Math.round(Number(curr.amount || 0) / Number(curr.hours)) : Number(curr.amount || 0);
+                    setSelectedMachine(matched || {
+                        id: curr.equipmentId,
+                        name: curr.equipmentName || 'Tractor',
+                        category: curr.category || 'Tractor',
+                        price: fallbackRate,
+                        eta: { en: '20 min (Demo)', mr: '२० मिनिटे (डेमो)' },
+                        hp: '45 HP',
+                        providerId: curr.providerId,
+                        providerName: curr.providerName || 'Provider',
+                        providerPhone: ''
+                    });
+                    const normHydrated = curr.status || 'PENDING';
+                    bookingStatusRef.current = normHydrated;
+                    setBookingStatus(normHydrated);
+                    if (normHydrated === 'IN PROGRESS' || normHydrated === 'WORK FINISHED') {
+                        setStage('inprogress');
+                    } else if (normHydrated === 'COMPLETED') {
+                        setStage('completed');
+                    } else if (normHydrated === 'ACCEPTED') {
+                        setStage(['wallet', 'cash', 'credit'].includes(curr.paymentMode) ? 'arriving' : 'payment');
+                    } else {
+                        setStage('waiting_acceptance');
+                    }
+                    return;
+                }
+
                 if (!curr.status) return;
                 const norm = curr.status;
                 if (norm === 'IN PROGRESS' || norm === 'WORK FINISHED') {
@@ -387,7 +475,9 @@ const TractorBooking = () => {
                     setBookingStatus('PENDING');
                     setActiveBooking(null);
                     setActiveBookingId(null);
-                    setStage('select');
+                    hydratedBookingIdRef.current = null;
+                    clearBookingParam();
+                    setStage(selectedCatRef.current ? 'select' : 'search');
                     return;
                 }
                 if (norm !== bookingStatusRef.current) {
@@ -401,12 +491,20 @@ const TractorBooking = () => {
                 }
             },
             (err) => {
-                toast.error(err?.message || 'Failed to sync booking status');
+                const isPermission = err?.code === 'permission-denied';
+                toast.error(
+                    isPermission
+                        ? 'Unable to open this booking. It may belong to another account.'
+                        : (err?.message || 'Failed to sync booking status')
+                );
+                if (deepLinkBookingId && effectiveBookingId === deepLinkBookingId) {
+                    clearBookingParam();
+                }
             }
         );
 
         return unsubscribe;
-    }, [activeBookingId, l.requestAccepted, l.requestRejected, l.workFinishedTitle]);
+    }, [effectiveBookingId, deepLinkBookingId, user?.id, clearBookingParam, l.requestAccepted, l.requestRejected, l.workFinishedTitle]);
 
     useEffect(() => {
         if (stage === 'inprogress') {
@@ -549,6 +647,8 @@ const TractorBooking = () => {
         setActiveBooking(null);
         setActiveBookingId(null);
         setBookingStatus('PENDING');
+        hydratedBookingIdRef.current = null;
+        clearBookingParam();
     };
 
     const hourlyRate = selectedMachine ? (isGroup ? Math.round(selectedMachine.price * 0.8) : selectedMachine.price) : 0;
@@ -839,7 +939,7 @@ const TractorBooking = () => {
                             <div className="flex justify-between items-center">
                                 <span className="text-slate-500 font-medium">{l.service}:</span>
                                 <span className="font-bold text-slate-800 dark:text-slate-200">
-                                    {selectedCat ? getVal(selectedCat.label) : 'Land Prep'}
+                                    {selectedCat ? getVal(selectedCat.label) : (activeBooking?.category || 'Land Prep')}
                                 </span>
                             </div>
                             <div className="flex justify-between items-center">
@@ -851,7 +951,7 @@ const TractorBooking = () => {
                             <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-700">
                                 <span className="text-slate-500 font-medium">{l.estCost}:</span>
                                 <span className="text-base font-black text-green-600">
-                                    ₹{estTotal}
+                                    ₹{finalTotal}
                                 </span>
                             </div>
                         </div>
@@ -872,7 +972,9 @@ const TractorBooking = () => {
                                 onClick={() => {
                                     setBookingStatus('PENDING');
                                     setActiveBookingId(null);
-                                    setStage('select');
+                                    hydratedBookingIdRef.current = null;
+                                    clearBookingParam();
+                                    setStage(selectedCat ? 'select' : 'search');
                                 }}
                                 className="w-full py-3.5 bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 rounded-2xl font-black text-xs shadow-xl flex items-center justify-center gap-2 transition-transform active:scale-95"
                             >
@@ -972,7 +1074,7 @@ const TractorBooking = () => {
                         <div className="bg-slate-50 dark:bg-slate-800 rounded-2xl p-3 mb-3 text-xs space-y-1.5 border border-slate-100 dark:border-slate-700">
                             <div className="flex justify-between text-slate-500 font-medium">
                                 <span>{l.service}:</span>
-                                <span className="font-bold text-slate-800 dark:text-slate-200">{selectedCat ? getVal(selectedCat.label) : 'Land Prep'}</span>
+                                <span className="font-bold text-slate-800 dark:text-slate-200">{selectedCat ? getVal(selectedCat.label) : (activeBooking?.category || 'Land Prep')}</span>
                             </div>
                             <div className="flex justify-between text-slate-500 font-medium">
                                 <span>Location:</span>

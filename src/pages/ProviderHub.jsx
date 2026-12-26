@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     Tractor,
@@ -50,11 +51,18 @@ const ProviderHub = () => {
     const { user } = useAuth();
 
     const providerId = user?.id;
+    const [searchParams, setSearchParams] = useSearchParams();
+    const rawBookingParam = (searchParams.get('bookingId') || '').trim();
+    const deepLinkBookingId = rawBookingParam.length > 0 && rawBookingParam.length <= 128 && !/[/?#]/.test(rawBookingParam)
+        ? rawBookingParam
+        : '';
+    const invalidBookingParam = rawBookingParam.length > 0 && !deepLinkBookingId;
 
     // State
     const [activeTab, setActiveTab] = useState('fleet'); // 'fleet' | 'bookings' | 'map'
     const [equipments, setEquipments] = useState([]);
     const [bookingsList, setBookingsList] = useState([]);
+    const [bookingsLoaded, setBookingsLoaded] = useState(false);
     const [bookingFilter, setBookingFilter] = useState('ALL'); // 'ALL' | 'PENDING' | 'ACCEPTED' | 'IN PROGRESS' | 'WORK FINISHED' | 'COMPLETED' | 'REJECTED'
     const [searchQuery, setSearchQuery] = useState('');
 
@@ -62,9 +70,28 @@ const ProviderHub = () => {
     const [showAddModal, setShowAddModal] = useState(false);
     const [editingEquipment, setEditingEquipment] = useState(null);
     const [selectedBookingDetails, setSelectedBookingDetails] = useState(null);
+
+    const clearBookingParam = useCallback(() => {
+        if (!searchParams.has('bookingId')) return;
+        const next = new URLSearchParams(searchParams);
+        next.delete('bookingId');
+        setSearchParams(next, { replace: true });
+    }, [searchParams, setSearchParams]);
+
+    const urlMatchedBooking = useMemo(() => (
+        deepLinkBookingId ? (bookingsList.find(b => b.id === deepLinkBookingId) || null) : null
+    ), [bookingsList, deepLinkBookingId]);
+
     const liveSelectedBooking = useMemo(() => (
-        selectedBookingDetails ? (bookingsList.find(b => b.id === selectedBookingDetails.id) || selectedBookingDetails) : null
-    ), [bookingsList, selectedBookingDetails]);
+        selectedBookingDetails
+            ? (bookingsList.find(b => b.id === selectedBookingDetails.id) || selectedBookingDetails)
+            : urlMatchedBooking
+    ), [bookingsList, selectedBookingDetails, urlMatchedBooking]);
+
+    const closeBookingDetails = () => {
+        setSelectedBookingDetails(null);
+        clearBookingParam();
+    };
 
     // Form State
     const [formName, setFormName] = useState('');
@@ -82,11 +109,29 @@ const ProviderHub = () => {
         if (!providerId) return;
         const unsubscribe = subscribeProviderBookings(
             providerId,
-            (items) => setBookingsList(items),
-            (err) => toast.error(err?.message || 'Failed to load bookings')
+            (items) => {
+                setBookingsList(items);
+                setBookingsLoaded(true);
+            },
+            (err) => {
+                setBookingsLoaded(true);
+                toast.error(err?.message || 'Failed to load bookings');
+            }
         );
         return unsubscribe;
     }, [providerId]);
+
+    useEffect(() => {
+        if (invalidBookingParam) {
+            toast.error('Invalid booking link.');
+            clearBookingParam();
+            return;
+        }
+        if (deepLinkBookingId && bookingsLoaded && !urlMatchedBooking) {
+            toast.error('Booking not found or no longer available.');
+            clearBookingParam();
+        }
+    }, [invalidBookingParam, deepLinkBookingId, bookingsLoaded, urlMatchedBooking, clearBookingParam]);
 
     useEffect(() => {
         if (!providerId) return;
@@ -976,7 +1021,7 @@ const ProviderHub = () => {
                             initial={{ opacity: 0 }}
                             animate={{ opacity: 1 }}
                             exit={{ opacity: 0 }}
-                            onClick={() => setSelectedBookingDetails(null)}
+                            onClick={closeBookingDetails}
                             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
                         />
                         <motion.div
@@ -988,7 +1033,7 @@ const ProviderHub = () => {
                             <div className="flex items-center justify-between">
                                 <h3 className="text-xl font-black">Booking Details</h3>
                                 <button
-                                    onClick={() => setSelectedBookingDetails(null)}
+                                    onClick={closeBookingDetails}
                                     className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full"
                                 >
                                     <XCircle className="w-5 h-5 text-slate-400" />

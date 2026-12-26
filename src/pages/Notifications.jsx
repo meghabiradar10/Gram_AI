@@ -57,13 +57,49 @@ const Notifications = () => {
         } catch (err) {
             toast.error(err?.message || "Failed to update notification");
         }
-        if (notif.link) {
-            navigate(notif.link);
-        } else if (user?.role === 'provider') {
-            navigate('/provider-hub');
-        } else {
-            navigate('/tractors');
+
+        const rawLink = typeof notif.link === 'string' ? notif.link.trim() : '';
+        const isSafeInternalLink = rawLink.startsWith('/') && !rawLink.startsWith('//');
+        const linkPath = isSafeInternalLink ? rawLink.split('?')[0].split('#')[0] : '';
+        const rawBookingId = typeof notif.bookingId === 'string' ? notif.bookingId.trim() : '';
+        const isValidBookingId = rawBookingId.length > 0 && rawBookingId.length <= 128 && !/[/?#]/.test(rawBookingId);
+        const isBookingRoute = linkPath === '/tractors' || linkPath === '/provider-hub';
+        const isBookingTitle = /booking|work finished|service started|service completed/i.test(String(notif.title || ''));
+
+        if (isBookingRoute) {
+            if (linkPath === '/provider-hub' && user?.role !== 'provider') {
+                toast.error('You do not have permission to view provider booking details.');
+                return;
+            }
+            if (linkPath === '/tractors' && user?.role === 'provider') {
+                toast.error('This notification is intended for a farmer booking view.');
+                return;
+            }
+            if (!isValidBookingId) {
+                toast.error('Booking details are unavailable for this notification.');
+                return;
+            }
+            navigate(`${linkPath}?bookingId=${encodeURIComponent(rawBookingId)}`);
+            return;
         }
+
+        if (isSafeInternalLink) {
+            navigate(rawLink);
+            return;
+        }
+
+        if (isValidBookingId) {
+            const targetRoute = user?.role === 'provider' ? '/provider-hub' : '/tractors';
+            navigate(`${targetRoute}?bookingId=${encodeURIComponent(rawBookingId)}`);
+            return;
+        }
+
+        if (isBookingTitle) {
+            toast.error('Booking details are unavailable for this notification.');
+            return;
+        }
+
+        toast.info('No linked page is available for this notification.');
     };
 
     return (
