@@ -54,8 +54,6 @@ const EDITABLE_FIELDS = [
     'status',
     'location',
     'coordinates',
-    'rating',
-    'reviewsCount',
     'description',
     'img',
     'ownerName',
