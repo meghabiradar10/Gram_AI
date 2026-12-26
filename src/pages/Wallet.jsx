@@ -167,16 +167,45 @@ const Wallet = () => {
         }
     };
 
+    const formatCsvDate = (value) => {
+        if (value === null || value === undefined || value === '') return '';
+        let date;
+        if (typeof value?.toDate === 'function') {
+            date = value.toDate();
+        } else if (typeof value?.toMillis === 'function') {
+            date = new Date(value.toMillis());
+        } else if (typeof value?.seconds === 'number') {
+            date = new Date(value.seconds * 1000);
+        } else {
+            date = new Date(value);
+        }
+        return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString();
+    };
+
+    const escapeCsvCell = (value) => {
+        const raw = value === null || value === undefined ? '' : String(value);
+        const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+        if (/[",\r\n]/.test(safe)) {
+            return `"${safe.replace(/"/g, '""')}"`;
+        }
+        return safe;
+    };
+
     const handleExportCSV = () => {
         if (!transactions || transactions.length === 0) {
             return toast.info('No transactions to export.');
         }
-        const headers = "Transaction_ID,Date,Title,Amount,Type,Status\n";
-        const rows = transactions.map(tx =>
-            `"${tx.id}","${new Date(tx.date).toLocaleDateString()}","${tx.title.replace(/"/g, '""')}",${tx.amount},"${tx.type}","${tx.status || 'Success'}"`
-        ).join("\n");
+        const headers = "Transaction_ID,Date,Title,Amount,Type,Status";
+        const rows = transactions.map((tx) => [
+            tx.id,
+            formatCsvDate(tx.createdAt || tx.date),
+            tx.title,
+            tx.amount,
+            tx.type,
+            tx.status || 'Success'
+        ].map(escapeCsvCell).join(','));
 
-        const blob = new Blob([headers + rows], { type: 'text/csv' });
+        const blob = new Blob([[headers, ...rows].join("\n")], { type: 'text/csv;charset=utf-8;' });
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
