@@ -99,6 +99,13 @@ export const createBooking = async (farmer, machine, details = {}) => {
         throw new Error('Booking duration must be between 0.1 and 240 hours');
     }
 
+    const rawRate = Number(machine?.price ?? machine?.pricePerHour);
+    const expectedRate = Number.isFinite(rawRate) && rawRate > 0 ? Math.round(rawRate) : 0;
+    const expectedAmount = Math.max(1, Math.round(expectedRate * hours));
+    if (expectedRate <= 0 || amount !== expectedAmount) {
+        throw new Error('Booking amount must match the full hourly rate and duration');
+    }
+
     const bookingRef = doc(collection(db, BOOKINGS_COLLECTION));
     const nowMs = Date.now();
 

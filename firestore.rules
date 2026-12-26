@@ -208,8 +208,28 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
-    // Validate booking creation constraints
+    // Validate full-rate rounded whole-rupee amount with minimum ₹1 floor (2 let bindings)
+    function isValidFullRateAmount(pricePerHour, hours, amount) {
+      let rawAmount = math.round(math.round(pricePerHour) * hours);
+      let expectedAmount = rawAmount > 1 ? rawAmount : 1;
+      return amount == expectedAmount;
+    }
+
+    // Validate existing equipment ownership, hourly unit, and amount (1 let binding; 1 get)
+    function isValidEquipmentForBooking(data) {
+      let eq = get(/databases/$(database)/documents/equipments/$(data.equipmentId)).data;
+      return eq.ownerId == data.providerId &&
+             eq.get('priceUnit', 'per hour') == 'per hour' &&
+             eq.pricePerHour is number &&
+             eq.pricePerHour > 0 &&
+             math.round(eq.pricePerHour) > 0 &&
+             isValidFullRateAmount(eq.pricePerHour, data.hours, data.amount);
+    }
+
+    // Validate booking creation constraints (full hourly rate; no group discount)
+    // (1 let binding; 1 exists + 1 get via isValidEquipmentForBooking)
     function isValidBookingCreate(data) {
+      let eqPath = /databases/$(database)/documents/equipments/$(data.equipmentId);
       return request.auth != null &&
              data.farmerId == request.auth.uid &&
              data.providerId != request.auth.uid &&
@@ -219,8 +239,8 @@ service cloud.firestore {
              data.paymentMode == null &&
              data.createdAt == request.time &&
              data.updatedAt == request.time &&
-             exists(/databases/$(database)/documents/equipments/$(data.equipmentId)) &&
-             get(/databases/$(database)/documents/equipments/$(data.equipmentId)).data.ownerId == data.providerId;
+             exists(eqPath) &&
+             isValidEquipmentForBooking(data);
     }
 
     // Verify complete atomic dual-wallet rental settlement in the same transaction

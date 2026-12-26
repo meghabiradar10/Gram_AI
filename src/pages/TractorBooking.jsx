@@ -46,7 +46,7 @@ const t_ui = {
     en: {
         rentTractor: 'Rent a Tractor', nearbyProviders: 'Nearby providers available', findMachinery: 'Find Machinery',
         useGPS: 'Use Current GPS', villagePlaceholder: 'Enter village name', plotPlaceholder: 'Plot number / Landmark',
-        groupBooking: 'Small Land Group Booking (-20%)', groupHelp: 'Book with neighbors to save fuel costs',
+        groupBooking: 'Small Land Group Booking', groupHelp: 'Book with neighbors (standard hourly rate applies)',
         selectService: 'Select Service', chooseNearby: 'Choose nearby machinery', paymentMethod: 'Payment Method',
         walletPay: 'Pay from Wallet', cashUPI: 'Cash / UPI', kisanCredit: 'Kisan Credit / Pay Later', payLaterDesc: 'Pay after harvest (0% interest)',
         total: 'Total', finding: 'Finding Nearest Providers...', matching: 'Connecting with closest operator',
@@ -87,7 +87,7 @@ const t_ui = {
     mr: {
         rentTractor: 'ट्रॅक्टर भाड्याने घ्या', nearbyProviders: 'जवळपासचे सुविधा पुरवठादार उपलब्ध', findMachinery: 'मशिनरी शोधा',
         useGPS: 'चालू जीपीएस वापरा', villagePlaceholder: 'गावाचे नाव टाका', plotPlaceholder: 'प्लॉट नंबर / लँडमार्क',
-        groupBooking: 'लहान जमीन गट बुकिंग (-२०%)', groupHelp: 'इंधन खर्च वाचवण्यासाठी शेजाऱ्यांसोबत बुक करा',
+        groupBooking: 'लहान जमीन गट बुकिंग', groupHelp: 'शेजाऱ्यांसोबत बुक करा (नियमित तासाचा दर लागू)',
         selectService: 'सेवा निवडा', chooseNearby: 'जवळपासची मशिनरी निवडा', paymentMethod: 'पेमेंट पद्धत',
         walletPay: 'वॉलेटमधून भरा', cashUPI: 'कॅश / UPI', kisanCredit: 'किसान क्रेडिट / नंतर पैसे द्या', payLaterDesc: 'कापणीनंतर पैसे द्या (०% व्याज)',
         total: 'एकूण', finding: 'जवळपासचे पुरवठादार शोधत आहे...', matching: 'जवळच्या ऑपरेटरशी जोडत आहे',
@@ -580,7 +580,7 @@ const TractorBooking = () => {
         const machineTitle = (machine?.name && getVal(machine.name)) || 'Tractor';
         const catLabel = selectedCat ? getVal(selectedCat.label) : 'Land Prep';
         const basePrice = Math.round(Number(machine.price || 0));
-        const machineHourlyRate = isGroup ? Math.round(basePrice * 0.8) : basePrice;
+        const machineHourlyRate = basePrice;
         const bookingHours = Number.isFinite(estHours) && estHours > 0
             ? (parseFloat(estHours.toFixed(1)) || 0.1)
             : 2;
@@ -661,7 +661,7 @@ const TractorBooking = () => {
     };
 
     const baseSelectedPrice = selectedMachine ? Math.round(Number(selectedMachine.price || 0)) : 0;
-    const hourlyRate = selectedMachine ? (isGroup ? Math.round(baseSelectedPrice * 0.8) : baseSelectedPrice) : 0;
+    const hourlyRate = selectedMachine ? baseSelectedPrice : 0;
     const estHours = parseFloat(landSize) * (landUnit === 'acre' ? 1.5 : 0.04); // Rough estimate: 1.5hr per acre
     const safeEstHours = Number.isFinite(estHours) && estHours > 0 ? (parseFloat(estHours.toFixed(1)) || 0.1) : 2;
     const estTotal = Math.max(hourlyRate > 0 ? 1 : 0, Math.round(hourlyRate * safeEstHours));
@@ -827,7 +827,7 @@ const TractorBooking = () => {
                                                 </div>
                                                 <div className="text-right">
                                                     <p className="font-black text-sm text-green-600">
-                                                        ₹{isGroup ? Math.round(m.price * 0.8) : m.price}
+                                                        ₹{Math.round(Number(m.price || 0))}
                                                         <span className="text-[8px] text-slate-400">/hr</span>
                                                     </p>
                                                 </div>
